@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +45,7 @@ import com.example.ui.theme.PoliceThemeColors
 import com.example.ui.theme.isDark
 import com.example.util.DateTimeUtils
 import com.example.util.GeoRouteUtils
+import com.example.util.PhoneActionButtons
 import com.example.util.StayLocation
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
@@ -127,6 +129,7 @@ private fun createEsriSatelliteTileSource(): OnlineTileSourceBase {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PoliceLiveMapView(
     officers: List<AppUser>,
@@ -992,46 +995,57 @@ fun PoliceLiveMapView(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Button(
                                     onClick = {
                                         openExternalNavigation(route.target.lat, route.target.lng, route.target.title)
                                     },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .heightIn(min = 42.dp)
+                                        .align(Alignment.CenterVertically),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color(0xFF0284C7),
                                         contentColor = Color.White
                                     ),
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Turn-by-Turn GPS", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Turn-by-Turn GPS",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                                 if (route.target.phone.isNotBlank()) {
-                                    Button(
-                                        onClick = { dialPhone(route.target.phone) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = DutyActiveGreen,
-                                            contentColor = Color.White
-                                        ),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Call", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
+                                    PhoneActionButtons(
+                                        phoneNumber = route.target.phone,
+                                        compact = true,
+                                        testTagPrefix = "map_route_phone"
+                                    )
                                 }
                                 if (route.target.alertId.isNotBlank()) {
                                     OutlinedButton(
                                         onClick = { onResolveEmergency(route.target.alertId) },
+                                        modifier = Modifier.heightIn(min = 42.dp),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = BadgeGoldBright),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                     ) {
-                                        Text("අවසන්", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "අවසන්",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                 }
                             }
@@ -1053,11 +1067,12 @@ fun PoliceLiveMapView(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(if (officer.isOnDuty) DutyActiveGreen else DutyOffOrange)
+                                    UserAvatar(
+                                        photoBase64 = officer.profilePhotoBase64,
+                                        displayName = officer.displayName,
+                                        size = 38.dp,
+                                        showOnlineDot = true,
+                                        onlineDotColor = if (officer.isOnDuty) DutyActiveGreen else DutyOffOrange
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -1089,9 +1104,10 @@ fun PoliceLiveMapView(
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Button(
                                         onClick = {
@@ -1105,16 +1121,25 @@ fun PoliceLiveMapView(
                                                 )
                                             )
                                         },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .heightIn(min = 42.dp)
+                                            .align(Alignment.CenterVertically),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = PoliceNavyPrimary,
                                             contentColor = Color.White
                                         ),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                     ) {
                                         Icon(Icons.Default.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("මාර්ගය පෙන්වන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            "මාර්ගය පෙන්වන්න",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                     if (isOicView) {
                                         OutlinedButton(
@@ -1122,14 +1147,18 @@ fun PoliceLiveMapView(
                                                 focusedOfficerUid = if (focusedOfficerUid == officer.uid) null else officer.uid
                                                 showTrailsAndStays = true
                                             },
-                                            shape = RoundedCornerShape(10.dp)
+                                            modifier = Modifier.heightIn(min = 42.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                         ) {
                                             Icon(Icons.Default.Timeline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = if (focusedOfficerUid == officer.uid) "සියල්ල" else "ගමන් මග",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                         if (onStartLiveMonitor != null && officer.isOnDuty && !officer.hideDutyStatus) {
@@ -1154,14 +1183,11 @@ fun PoliceLiveMapView(
                                         }
                                     }
                                     if (officer.phoneNumber.isNotBlank()) {
-                                        IconButton(
-                                            onClick = { dialPhone(officer.phoneNumber) },
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .background(PoliceThemeColors.greenText.copy(alpha = 0.15f), CircleShape)
-                                        ) {
-                                            Icon(Icons.Default.Call, contentDescription = "Call", tint = PoliceThemeColors.greenText)
-                                        }
+                                        PhoneActionButtons(
+                                            phoneNumber = officer.phoneNumber,
+                                            compact = true,
+                                            testTagPrefix = "map_officer_${officer.uid}"
+                                        )
                                     }
                                 }
                             }

@@ -8,7 +8,11 @@ import android.graphics.Rect
 import android.graphics.YuvImage
 import androidx.camera.core.ImageProxy
 import java.io.ByteArrayOutputStream
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class LiveMonitorCapability(
     val canStreamVideo: Boolean,
@@ -32,10 +36,35 @@ data class StandbyForegroundPlan(
     val canEnterForeground: Boolean get() = shouldRunStandby && (useCameraType || useMicrophoneType)
 }
 
+data class AdaptiveVideoConfig(
+    val maxDimensionPx: Int,
+    val jpegQuality: Int,
+    val frameIntervalMs: Long
+)
+
 object LiveMediaCodecUtils {
 
     const val AUDIO_SAMPLE_RATE = 16_000
+    const val HIGH_VOICE_SAMPLE_RATE = 24_000
     private const val MAX_VIDEO_DIMENSION = 480
+
+    fun clampAudioSampleRate(hz: Int): Int = hz.coerceIn(8_000, 48_000)
+
+    fun computeAdaptiveVideoProfile(lowDataMode: Boolean, rttMs: Long): AdaptiveVideoConfig {
+        return if (lowDataMode) {
+            when {
+                rttMs > 1_800L -> AdaptiveVideoConfig(maxDimensionPx = 320, jpegQuality = 38, frameIntervalMs = 620L)
+                rttMs > 900L -> AdaptiveVideoConfig(maxDimensionPx = 360, jpegQuality = 40, frameIntervalMs = 500L)
+                else -> AdaptiveVideoConfig(maxDimensionPx = 384, jpegQuality = 44, frameIntervalMs = 380L)
+            }
+        } else {
+            when {
+                rttMs > 1_800L -> AdaptiveVideoConfig(maxDimensionPx = 384, jpegQuality = 42, frameIntervalMs = 380L)
+                rttMs > 900L -> AdaptiveVideoConfig(maxDimensionPx = 440, jpegQuality = 46, frameIntervalMs = 280L)
+                else -> AdaptiveVideoConfig(maxDimensionPx = 480, jpegQuality = 52, frameIntervalMs = 220L)
+            }
+        }
+    }
 
     fun resolveMonitorCapability(
         isOnDuty: Boolean,
@@ -75,21 +104,27 @@ object LiveMediaCodecUtils {
     }
 
     /**
-     * Converts a CameraX YUV_420_888 ImageProxy to a compact rotated JPEG ByteArray (max 480px side).
+     * Converts a CameraX YUV_420_888 ImageProxy to a compact rotated JPEG ByteArray.
+     * Supports adaptive scaling while keeping edges clear even on low mobile data.
      */
-    fun imageProxyToCompactJpeg(image: ImageProxy, quality: Int = 46): Triple<ByteArray, Int, Int>? {
+    fun imageProxyToCompactJpeg(
+        image: ImageProxy,
+        quality: Int = 48,
+        maxDimension: Int = MAX_VIDEO_DIMENSION
+    ): Triple<ByteArray, Int, Int>? {
         val nv21 = yuv420888ToNv21(image) ?: return null
         val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
         val rawJpegOut = ByteArrayOutputStream()
-        yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 72, rawJpegOut)
+        yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 76, rawJpegOut)
         val rawBytes = rawJpegOut.toByteArray()
 
         val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
         return try {
             val rotation = image.imageInfo.rotationDegrees.toFloat()
+            val targetMax = maxDimension.coerceIn(240, 640)
             val maxSide = max(decoded.width, decoded.height).coerceAtLeast(1)
-            val scale = if (maxSide > MAX_VIDEO_DIMENSION) {
-                MAX_VIDEO_DIMENSION.toFloat() / maxSide.toFloat()
+            val scale = if (maxSide > targetMax) {
+                targetMax.toFloat() / maxSide.toFloat()
             } else {
                 1f
             }
@@ -103,7 +138,7 @@ object LiveMediaCodecUtils {
                 decoded
             }
             val out = ByteArrayOutputStream()
-            finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(25, 85), out)
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(28, 85), out)
             val w = finalBitmap.width
             val h = finalBitmap.height
             if (finalBitmap !== decoded) {
@@ -166,6 +201,101 @@ object LiveMediaCodecUtils {
         return nv21
     }
 
+    /**
+     * Cleans raw microphone PCM before compression:
+     * 1. Removes DC bias offset
+     * 2. Applies a gentle ~80 Hz high-pass filter to reduce wind / handling rumble
+     * 3. Applies a soft noise gate & peak soft-limiter to prevent harsh clipping
+     * 4. Applies a cosine taper on chunk boundaries to avoid inter-chunk clicks/pops
+     */
+    fun preprocessVoicePcm(
+        samples: ShortArray,
+        sampleCount: Int = samples.size,
+        fadeSamples: Int = 48
+    ): ShortArray {
+        val count = sampleCount.coerceIn(0, samples.size)
+        if (count == 0) return ShortArray(0)
+
+        var sum = 0L
+        for (i in 0 until count) {
+            sum += samples[i].toLong()
+        }
+        val dcMean = (sum / count).toFloat()
+
+        val cleaned = ShortArray(count)
+        var prevX = 0f
+        var prevY = 0f
+        val hpAlpha = 0.968f
+        val noiseFloor = 135f
+        val taper = fadeSamples.coerceAtMost(count / 4).coerceAtLeast(0)
+
+        for (i in 0 until count) {
+            val centered = samples[i].toFloat() - dcMean
+            val hp = hpAlpha * (prevY + centered - prevX)
+            prevX = centered
+            prevY = hp
+
+            // Smooth noise gate to soften background hiss
+            val absV = abs(hp)
+            var gated = if (absV < noiseFloor) {
+                hp * (absV / noiseFloor) * 0.25f
+            } else {
+                hp
+            }
+
+            // Soft knee compression near full scale to avoid harsh crackle
+            if (gated > 26_000f) {
+                gated = 26_000f + (gated - 26_000f) * 0.35f
+            } else if (gated < -26_000f) {
+                gated = -26_000f + (gated + 26_000f) * 0.35f
+            }
+
+            val env = when {
+                taper > 0 && i < taper -> {
+                    (0.5 * (1.0 - cos(PI * i.toDouble() / taper.toDouble()))).toFloat()
+                }
+                taper > 0 && i >= count - taper -> {
+                    val rem = (count - 1 - i).coerceAtLeast(0)
+                    (0.5 * (1.0 - cos(PI * rem.toDouble() / taper.toDouble()))).toFloat()
+                }
+                else -> 1f
+            }
+
+            cleaned[i] = (gated * env).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        return cleaned
+    }
+
+    /**
+     * Smooths decoded ADPCM audio chunk transitions to eliminate boundary ticks and quantization harshness.
+     */
+    fun smoothPcmChunkBoundaries(
+        samples: ShortArray,
+        fadeSamples: Int = 36
+    ): ShortArray {
+        val count = samples.size
+        if (count < 4) return samples.copyOf()
+        val out = ShortArray(count)
+        out[0] = samples[0]
+        for (i in 1 until count - 1) {
+            // Light 3-tap voice smoothing (0.12 - 0.76 - 0.12) preserves speech clarity while softening ADPCM hiss
+            val v = (samples[i - 1] * 0.12f) + (samples[i] * 0.76f) + (samples[i + 1] * 0.12f)
+            out[i] = v.roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        out[count - 1] = samples[count - 1]
+
+        val taper = fadeSamples.coerceAtMost(count / 4).coerceAtLeast(0)
+        if (taper > 0) {
+            for (i in 0 until taper) {
+                val envIn = (0.5 * (1.0 - cos(PI * (i + 1).toDouble() / taper.toDouble()))).toFloat()
+                out[i] = (out[i] * envIn).roundToInt().coerceIn(-32767, 32767).toShort()
+                val tailIdx = count - 1 - i
+                out[tailIdx] = (out[tailIdx] * envIn).roundToInt().coerceIn(-32767, 32767).toShort()
+            }
+        }
+        return out
+    }
+
     // --- Pure-Kotlin 4-bit IMA-ADPCM Audio Codec (4:1 ratio, 16-bit mono PCM) ---
 
     private val INDEX_TABLE = intArrayOf(
@@ -185,9 +315,6 @@ object LiveMediaCodecUtils {
         15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
     )
 
-    /**
-     * Encodes 16-bit mono PCM samples into 4-bit IMA-ADPCM with a 4-byte state header.
-     */
     fun encodeImaAdpcm(pcmSamples: ShortArray, sampleCount: Int = pcmSamples.size): ByteArray {
         val count = sampleCount.coerceIn(0, pcmSamples.size)
         if (count == 0) return ByteArray(4)
@@ -195,7 +322,6 @@ object LiveMediaCodecUtils {
         var stepIndex = 0
         val payloadBytes = (count + 1) / 2
         val out = ByteArray(4 + payloadBytes)
-        // 4-byte header: initial predictor (LE 16-bit), stepIndex, reserved 0
         out[0] = (predictor and 0xFF).toByte()
         out[1] = ((predictor shr 8) and 0xFF).toByte()
         out[2] = stepIndex.toByte()
@@ -249,9 +375,6 @@ object LiveMediaCodecUtils {
         return out
     }
 
-    /**
-     * Decodes IMA-ADPCM bytes produced by [encodeImaAdpcm] back into 16-bit mono PCM samples.
-     */
     fun decodeImaAdpcm(adpcmBytes: ByteArray, sampleCount: Int): ShortArray {
         if (adpcmBytes.size < 4 || sampleCount <= 0) return ShortArray(0)
         val maxPossible = (adpcmBytes.size - 4) * 2

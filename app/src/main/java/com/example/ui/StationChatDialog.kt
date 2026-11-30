@@ -110,10 +110,26 @@ fun StationChatDialog(
     val chatLoadError by viewModel.stationChatError.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.chatUploadProgress.collectAsStateWithLifecycle()
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
+    val stationAllUsers by viewModel.stationAllUsers.collectAsStateWithLifecycle()
+    val activePrivatePeer by viewModel.activePrivatePeer.collectAsStateWithLifecycle()
+    val groupUnreadCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
+    val privateUnreadCount by viewModel.totalUnreadPrivateCount.collectAsStateWithLifecycle()
+    val stationUserPhotoMap = remember(stationAllUsers) {
+        stationAllUsers.associate { it.uid to it.profilePhotoBase64 }
+    }
     val myUid = appUser?.uid.orEmpty()
     val stationTitle = appUser?.stationName?.takeIf { it.isNotBlank() }
         ?: appUser?.oicStationCode?.takeIf { it.isNotBlank() }
         ?: "පොලිස් ස්ථානය"
+
+    var selectedChatTab by remember { mutableIntStateOf(if (activePrivatePeer != null) 1 else 0) }
+    var pendingCallLaunch by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    LaunchedEffect(activePrivatePeer) {
+        if (activePrivatePeer != null) {
+            selectedChatTab = 1
+        }
+    }
 
     var inputText by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
@@ -185,6 +201,35 @@ fun StationChatDialog(
             startVoiceCapture()
         } else {
             sendError = "හඬ පණිවිඩ යැවීමට Microphone අවසරය ලබාදිය යුතුය."
+        }
+    }
+
+    val callPermsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val micOk = perms[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micOk) {
+            pendingCallLaunch?.invoke()
+        } else {
+            sendError = "ඇමතුම් ලබාගැනීමට Microphone අවසරය අවශ්‍ය වේ."
+        }
+        pendingCallLaunch = null
+    }
+
+    fun launchWithCallPerms(requireCamera: Boolean, action: () -> Unit) {
+        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val camOk = !requireCamera || ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (micOk && camOk) {
+            action()
+        } else {
+            pendingCallLaunch = action
+            val perms = if (requireCamera) {
+                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+            } else {
+                arrayOf(Manifest.permission.RECORD_AUDIO)
+            }
+            callPermsLauncher.launch(perms)
         }
     }
 
@@ -342,85 +387,181 @@ fun StationChatDialog(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(PoliceNavyDark)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(BadgeGold.copy(alpha = 0.22f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Forum,
-                            contentDescription = null,
-                            tint = BadgeGoldBright,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ස්ථාන සංවාද කුටිය (Chat Room)",
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "$stationTitle • OIC / පාලන අංශය / නිලධාරීන්",
-                            fontSize = 11.sp,
-                            color = BadgeGoldBright
-                        )
-                    }
-                    IconButton(onClick = { closeDialogSafe() }) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close Chat",
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                // 48h Cloud & App Auto-Retention Info Strip
-                Surface(
-                    color = PoliceThemeColors.navyText.copy(alpha = 0.10f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+            val currentPeer = activePrivatePeer
+            if (currentPeer != null) {
+                PrivateChatConversationView(
+                    viewModel = viewModel,
+                    peer = currentPeer,
+                    onStartPrivateCall = { peer, callType ->
+                        launchWithCallPerms(requireCamera = callType == "VIDEO") {
+                            viewModel.startPrivateCall(peer, callType)
+                        }
+                    },
+                    onCloseChatDialog = { closeDialogSafe() }
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Header with Group Audio/Video Call buttons
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(PoliceNavyDark)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoDelete,
-                            contentDescription = null,
-                            tint = PoliceThemeColors.navyText,
-                            modifier = Modifier.size(14.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(BadgeGold.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Forum,
+                                contentDescription = null,
+                                tint = BadgeGoldBright,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ස්ථාන සංවාද කුටිය (Chat Box)",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$stationTitle • OIC / පාලන අංශය / නිලධාරීන්",
+                                fontSize = 11.sp,
+                                color = BadgeGoldBright,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                launchWithCallPerms(requireCamera = false) {
+                                    viewModel.startGroupCall("AUDIO")
+                                }
+                            },
+                            modifier = Modifier.testTag("station_chat_group_audio_call_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Call,
+                                contentDescription = "Group Audio Call",
+                                tint = Color(0xFF38BDF8)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                launchWithCallPerms(requireCamera = true) {
+                                    viewModel.startGroupCall("VIDEO")
+                                }
+                            },
+                            modifier = Modifier.testTag("station_chat_group_video_call_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "Group Video Call",
+                                tint = Color(0xFFA78BFA)
+                            )
+                        }
+                        IconButton(onClick = { closeDialogSafe() }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Chat",
+                                tint = Color.White
+                            )
+                        }
+                    }
+
+                    // Segmented Tabs: Group Chat vs Private / Calls
+                    TabRow(
+                        selectedTabIndex = selectedChatTab,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = PoliceThemeColors.indigoAccent
+                    ) {
+                        Tab(
+                            selected = selectedChatTab == 0,
+                            onClick = { selectedChatTab = 0 },
+                            modifier = Modifier.testTag("chat_tab_group"),
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Text("සමූහ සංවාදය", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    if (groupUnreadCount > 0) {
+                                        Badge(containerColor = Color(0xFF10B981)) {
+                                            Text("$groupUnreadCount", fontSize = 9.sp, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "හඬ, PDF, ඡායාරූප සහ 10 MB ට අඩු ඕනෑම ගොනුවක් යැවිය හැක • දින 2 කින් ස්වයංක්‍රීයව ඉවත් වේ",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
+                        Tab(
+                            selected = selectedChatTab == 1,
+                            onClick = { selectedChatTab = 1 },
+                            modifier = Modifier.testTag("chat_tab_private"),
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Icon(Icons.Default.PersonSearch, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Text("පෞද්ගලික / ඇමතුම්", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    if (privateUnreadCount > 0) {
+                                        Badge(containerColor = PoliceThemeColors.whatsappGreen) {
+                                            Text("$privateUnreadCount", fontSize = 9.sp, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
-                }
 
-                // Messages List
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.background)
-                ) {
+                    if (selectedChatTab == 1) {
+                        StationMembersAndPrivateHub(
+                            viewModel = viewModel,
+                            onStartCall = { peer, callType ->
+                                launchWithCallPerms(requireCamera = callType == "VIDEO") {
+                                    viewModel.startPrivateCall(peer, callType)
+                                }
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    } else {
+                        // 48h Cloud & App Auto-Retention Info Strip
+                        Surface(
+                            color = PoliceThemeColors.navyText.copy(alpha = 0.10f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoDelete,
+                                    contentDescription = null,
+                                    tint = PoliceThemeColors.navyText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "හඬ, PDF, ඡායාරූප සහ 10 MB ට අඩු ඕනෑම ගොනුවක් යැවිය හැක • දින 2 කින් ස්වයංක්‍රීයව ඉවත් වේ",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+
+                        // Messages List
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.background)
+                        ) {
                     if (messages.isEmpty()) {
                         Column(
                             modifier = Modifier
@@ -458,8 +599,12 @@ fun StationChatDialog(
                                 val cachedFile = remember(msg.id, cachedFilesVersion) {
                                     viewModel.getCachedChatAttachmentFile(msg)
                                 }
+                                val avatarB64 = msg.senderPhotoBase64.ifBlank {
+                                    stationUserPhotoMap[msg.senderUid].orEmpty()
+                                }
                                 ChatMessageBubble(
                                     message = msg,
+                                    senderPhotoBase64 = avatarB64,
                                     isMine = msg.senderUid == myUid,
                                     cachedFile = cachedFile,
                                     isDownloading = downloadingMessageId == msg.id,
@@ -724,6 +869,8 @@ fun StationChatDialog(
                     }
                 }
             }
+            }
+            }
         }
     }
 
@@ -760,6 +907,7 @@ fun StationChatDialog(
 @Composable
 private fun ChatMessageBubble(
     message: StationChatMessage,
+    senderPhotoBase64: String,
     isMine: Boolean,
     cachedFile: File?,
     isDownloading: Boolean,
@@ -786,10 +934,20 @@ private fun ChatMessageBubble(
     val isThisAudioActive = playbackState.activeMessageId == msgKey
     val isThisAudioPlaying = isThisAudioActive && playbackState.isPlaying
 
-    Column(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom
     ) {
+        if (!isMine) {
+            UserAvatar(
+                photoBase64 = senderPhotoBase64,
+                displayName = message.senderName.ifBlank { "නිලධාරී" },
+                size = 32.dp,
+                borderColor = roleColor
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
         Surface(
             shape = RoundedCornerShape(
                 topStart = 16.dp,
@@ -800,7 +958,7 @@ private fun ChatMessageBubble(
             color = bubbleContainer,
             border = if (isMine) null else BorderStroke(1.dp, roleColor.copy(alpha = 0.28f)),
             shadowElevation = 1.dp,
-            modifier = Modifier.widthIn(max = 316.dp)
+            modifier = Modifier.widthIn(max = 285.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(
@@ -1042,6 +1200,15 @@ private fun ChatMessageBubble(
                     )
                 }
             }
+        }
+        if (isMine) {
+            Spacer(modifier = Modifier.width(6.dp))
+            UserAvatar(
+                photoBase64 = senderPhotoBase64,
+                displayName = message.senderName.ifBlank { "ඔබ" },
+                size = 28.dp,
+                borderColor = BadgeGoldBright
+            )
         }
     }
 }

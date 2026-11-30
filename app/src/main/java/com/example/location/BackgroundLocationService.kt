@@ -43,6 +43,9 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,9 +99,11 @@ class BackgroundLocationService : Service() {
                 return
             }
 
-            acquireOrRenewWakeLock()
             val nowMs = System.currentTimeMillis()
-            if ((nowMs - lastReceivedFixMs) >= 30_000L) {
+            if ((nowMs - lastReceivedFixMs) >= 35_000L) {
+                ensureOnDemandGpsFallback()
+            }
+            if ((nowMs - lastReceivedFixMs) >= 75_000L) {
                 pollSingleFixForWatchdog()
             }
             watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
@@ -138,7 +143,7 @@ class BackgroundLocationService : Service() {
         }
 
         cancelRestartAlarm(this)
-        acquireOrRenewWakeLock()
+        _isRunning.value = true
         attachUserListenerIfNeeded()
         startLocationUpdates()
         startWatchdog()
@@ -242,7 +247,7 @@ class BackgroundLocationService : Service() {
     }
 
     @SuppressLint("WakelockTimeout")
-    private fun acquireOrRenewWakeLock() {
+    private fun acquireShortUploadWakeLock() {
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             if (wakeLock == null) {
@@ -253,9 +258,9 @@ class BackgroundLocationService : Service() {
                     setReferenceCounted(false)
                 }
             }
-            wakeLock?.acquire(30 * 60 * 1000L)
+            wakeLock?.acquire(12_000L)
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to acquire partial wake lock", e)
+            Log.w(TAG, "Unable to acquire short upload wake lock", e)
         }
     }
 
@@ -381,19 +386,22 @@ class BackgroundLocationService : Service() {
         }
 
         if (locationCallback == null) {
-            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 4000L)
-                .setMinUpdateIntervalMillis(2500L)
-                .setMinUpdateDistanceMeters(5.0f)
-                .setWaitForAccurateLocation(true)
+            val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 8_000L)
+                .setMinUpdateIntervalMillis(5_000L)
+                .setMinUpdateDistanceMeters(10.0f)
+                .setMaxUpdateDelayMillis(12_000L)
+                .setWaitForAccurateLocation(false)
                 .build()
 
             val cb = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
                     val best = result.locations
-                        .filter { (it.latitude != 0.0 || it.longitude != 0.0) && it.accuracy in 0.1f..40f }
+                        .filter { (it.latitude != 0.0 || it.longitude != 0.0) && it.accuracy in 0.1f..45f }
                         .minByOrNull { it.accuracy }
                         ?: result.lastLocation
                         ?: return
+                    // Fused delivered a healthy fix — stop backup raw GPS listener if it was active
+                    stopOnDemandGpsFallback()
                     handleBackgroundLocation(best)
                 }
             }
@@ -404,27 +412,41 @@ class BackgroundLocationService : Service() {
                 Log.w(TAG, "Missing location permission in background service", e)
             }
         }
+    }
 
-        if (gpsListener == null &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        ) {
-            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-            if (lm != null && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                val listener = LocationListener { loc -> handleBackgroundLocation(loc) }
-                try {
-                    lm.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        4000L,
-                        4.0f,
-                        listener,
-                        Looper.getMainLooper()
-                    )
-                    gpsListener = listener
-                } catch (e: Exception) {
-                    Log.w(TAG, "Hardware GPS listener error in background service", e)
-                }
+    @SuppressLint("MissingPermission")
+    private fun ensureOnDemandGpsFallback() {
+        if (gpsListener != null) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            val listener = LocationListener { loc -> handleBackgroundLocation(loc) }
+            try {
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    10_000L,
+                    12.0f,
+                    listener,
+                    Looper.getMainLooper()
+                )
+                gpsListener = listener
+            } catch (e: Exception) {
+                Log.w(TAG, "Fallback hardware GPS listener error", e)
             }
         }
+    }
+
+    private fun stopOnDemandGpsFallback() {
+        gpsListener?.let {
+            try {
+                val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                lm?.removeUpdates(it)
+            } catch (_: Exception) {
+            }
+        }
+        gpsListener = null
     }
 
     private fun handleBackgroundLocation(location: Location) {
@@ -441,7 +463,6 @@ class BackgroundLocationService : Service() {
         if (location.accuracy > 32f) return
 
         lastReceivedFixMs = System.currentTimeMillis()
-        acquireOrRenewWakeLock()
 
         syncStateFromPrefs()
         if (cachedUid.isBlank() || cachedStatus != "APPROVED" || !cachedIsOnDuty) {
@@ -517,6 +538,7 @@ class BackgroundLocationService : Service() {
         nowMs: Long,
         includeBreadcrumb: Boolean
     ) {
+        acquireShortUploadWakeLock()
         val today = DateTimeUtils.getTodayKey()
         val cleanStation = cachedStation.trim().uppercase()
         if (includeBreadcrumb) {
@@ -548,13 +570,15 @@ class BackgroundLocationService : Service() {
             "updatedAt" to FieldValue.serverTimestamp()
         )
         db.collection("users").document(cachedUid).update(userUpdates)
+            .addOnCompleteListener { releaseWakeLock() }
             .addOnFailureListener { e -> Log.w(TAG, "Failed updating lastLocation in bg", e) }
 
         val timeText = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(nowMs))
-        updateOngoingNotification("සජීවී නිවැරදි GPS සක්‍රීයයි (±${accuracy.toInt()}m) • $timeText")
+        updateOngoingNotification("සජීවී GPS (Battery-Saver) ±${accuracy.toInt()}m • $timeText")
     }
 
     private fun stopTrackingAndSelf() {
+        _isRunning.value = false
         cancelRestartAlarm(this)
         stopWatchdog()
         releaseWakeLock()
@@ -595,6 +619,7 @@ class BackgroundLocationService : Service() {
     }
 
     override fun onDestroy() {
+        _isRunning.value = false
         stopWatchdog()
         releaseWakeLock()
         cleanupListeners()
@@ -604,11 +629,14 @@ class BackgroundLocationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
         private const val TAG = "BgLocationService"
         private const val CHANNEL_ID = "police_bg_location_channel"
         private const val NOTIFICATION_ID = 4109
         private const val RESTART_ALARM_REQ_CODE = 4110
-        private const val WATCHDOG_INTERVAL_MS = 45_000L
+        private const val WATCHDOG_INTERVAL_MS = 90_000L
 
         const val ACTION_START = "com.example.action.START_BG_LOCATION"
         const val ACTION_STOP = "com.example.action.STOP_BG_LOCATION"

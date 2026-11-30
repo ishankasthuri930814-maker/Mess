@@ -54,6 +54,7 @@ service cloud.firestore {
              (!('hasMicPermission' in data) || data.hasMicPermission is bool) &&
              (!('lastLocation' in data) || data.lastLocation is map) &&
              (!('lastOffDutyLocation' in data) || data.lastOffDutyLocation is map) &&
+             (!('profilePhotoBase64' in data) || (data.profilePhotoBase64 is string && data.profilePhotoBase64.size() <= 160000)) &&
              (!('adminSecretSeed' in data) || data.adminSecretSeed is string) &&
              (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -227,6 +228,7 @@ service cloud.firestore {
              data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
              data.senderUid is string &&
              data.senderName is string && data.senderName.size() <= 100 &&
+             (!('senderPhotoBase64' in data) || (data.senderPhotoBase64 is string && data.senderPhotoBase64.size() <= 160000)) &&
              data.senderRole in ['OIC', 'OFFICER', 'ADMIN_BRANCH'] &&
              data.targetType in ['ALL', 'STATION', 'USER'] &&
              (!('targetStationCode' in data) || data.targetStationCode is string) &&
@@ -307,6 +309,7 @@ service cloud.firestore {
              data.senderRole in ['OIC', 'OFFICER', 'ADMIN_BRANCH'] &&
              (!('senderPhone' in data) || data.senderPhone is string) &&
              (!('oicStationCode' in data) || data.oicStationCode is string) &&
+             (!('senderPhotoBase64' in data) || (data.senderPhotoBase64 is string && data.senderPhotoBase64.size() <= 160000)) &&
              data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
              data.lat is number && data.lat >= -90 && data.lat <= 90 &&
              data.lng is number && data.lng >= -180 && data.lng <= 180 &&
@@ -338,6 +341,7 @@ service cloud.firestore {
              data.senderRole in ['OIC', 'ADMIN_BRANCH', 'OFFICER'] &&
              (!('senderRank' in data) || data.senderRank is string) &&
              (!('senderBadge' in data) || data.senderBadge is string) &&
+             (!('senderPhotoBase64' in data) || (data.senderPhotoBase64 is string && data.senderPhotoBase64.size() <= 160000)) &&
              data.message is string && data.message.size() <= 1000 &&
              (data.message.size() >= 1 || (('messageType' in data) && data.messageType in ['AUDIO', 'IMAGE', 'PDF', 'FILE'])) &&
              (!('messageType' in data) || data.messageType in ['TEXT', 'AUDIO', 'IMAGE', 'PDF', 'FILE']) &&
@@ -488,6 +492,256 @@ service cloud.firestore {
         allow delete: if isSignedIn() && (
                          resource.data.officerUid == request.auth.uid ||
                          resource.data.oicUid == request.auth.uid
+                      );
+      }
+    }
+
+    function isValidPrivateThread(data) {
+      return data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 200 &&
+             data.participants is list && data.participants.size() == 2 &&
+             data.oicStationCode is string && data.oicStationCode.size() >= 1 && data.oicStationCode.size() <= 64 &&
+             data.lastMessage is string && data.lastMessage.size() <= 1000 &&
+             data.lastSenderUid is string &&
+             (!('lastSenderName' in data) || (data.lastSenderName is string && data.lastSenderName.size() <= 120)) &&
+             (!('lastMessageAtMs' in data) || data.lastMessageAtMs is number) &&
+             data.updatedAtMs is number;
+    }
+
+    function isValidPrivateMessage(data) {
+      return data.threadId is string && data.threadId.size() >= 3 && data.threadId.size() <= 200 &&
+             data.participants is list && data.participants.size() == 2 &&
+             request.auth.uid in data.participants &&
+             data.oicStationCode is string && data.oicStationCode.size() >= 1 && data.oicStationCode.size() <= 64 &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+             data.senderRole in ['OIC', 'ADMIN_BRANCH', 'OFFICER'] &&
+             (!('senderRank' in data) || data.senderRank is string) &&
+             (!('senderBadge' in data) || data.senderBadge is string) &&
+             (!('senderPhotoBase64' in data) || (data.senderPhotoBase64 is string && data.senderPhotoBase64.size() <= 160000)) &&
+             data.recipientUid is string && data.recipientUid in data.participants &&
+             data.message is string && data.message.size() <= 1000 &&
+             (data.message.size() >= 1 || (('messageType' in data) && data.messageType in ['AUDIO', 'IMAGE', 'PDF', 'FILE'])) &&
+             (!('messageType' in data) || data.messageType in ['TEXT', 'AUDIO', 'IMAGE', 'PDF', 'FILE']) &&
+             (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 200)) &&
+             (!('attachmentMimeType' in data) || (data.attachmentMimeType is string && data.attachmentMimeType.size() <= 120)) &&
+             (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is number && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 10485760)) &&
+             (!('attachmentDurationMs' in data) || (data.attachmentDurationMs is number && data.attachmentDurationMs >= 0)) &&
+             (!('attachmentChunkCount' in data) || (data.attachmentChunkCount is number && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 40)) &&
+             (!('expiresAtMs' in data) || data.expiresAtMs is number) &&
+             data.createdAtMs is number &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /private_chats/{threadId} {
+      allow read: if isSignedIn() && request.auth.uid in resource.data.participants;
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid in incoming().participants &&
+                               isSameStationAsUser(incoming().oicStationCode) &&
+                               isValidPrivateThread(incoming());
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && request.auth.uid in resource.data.participants;
+        allow create: if isSignedIn() && isValidPrivateMessage(incoming());
+        allow delete: if isSignedIn() && (
+                         resource.data.senderUid == request.auth.uid ||
+                         (request.auth.uid in resource.data.participants &&
+                          ('expiresAtMs' in resource.data) &&
+                          resource.data.expiresAtMs > 0 &&
+                          resource.data.expiresAtMs <= request.time.toMillis())
+                      );
+
+        match /chunks/{chunkIndex} {
+          allow read: if isSignedIn() && request.auth.uid in resource.data.participants;
+          allow create: if isSignedIn() &&
+                           incoming().senderUid == request.auth.uid &&
+                           incoming().participants is list &&
+                           incoming().participants.size() == 2 &&
+                           request.auth.uid in incoming().participants &&
+                           incoming().oicStationCode is string &&
+                           incoming().oicStationCode.size() >= 1 &&
+                           incoming().oicStationCode.size() <= 64 &&
+                           incoming().chunkIndex is number &&
+                           incoming().chunkIndex >= 0 &&
+                           incoming().chunkIndex < 40 &&
+                           incoming().data is string &&
+                           incoming().data.size() >= 1 &&
+                           incoming().data.size() <= 750000 &&
+                           (!('expiresAtMs' in incoming()) || incoming().expiresAtMs is number);
+          allow delete: if isSignedIn() && (
+                           resource.data.senderUid == request.auth.uid ||
+                           (request.auth.uid in resource.data.participants &&
+                            ('expiresAtMs' in resource.data) &&
+                            resource.data.expiresAtMs > 0 &&
+                            resource.data.expiresAtMs <= request.time.toMillis())
+                        );
+        }
+      }
+    }
+
+    function isValidStationCallSession(data) {
+      return data.callId is string && data.callId.size() >= 1 && data.callId.size() <= 128 &&
+             data.oicStationCode is string && data.oicStationCode.size() >= 1 && data.oicStationCode.size() <= 64 &&
+             data.callScope in ['GROUP', 'PRIVATE'] &&
+             data.callType in ['AUDIO', 'VIDEO'] &&
+             data.initiatorUid is string &&
+             data.initiatorName is string && data.initiatorName.size() <= 120 &&
+             data.initiatorRole in ['OIC', 'ADMIN_BRANCH', 'OFFICER'] &&
+             (!('initiatorPhotoBase64' in data) || (data.initiatorPhotoBase64 is string && data.initiatorPhotoBase64.size() <= 160000)) &&
+             (!('targetUid' in data) || data.targetUid is string) &&
+             data.participantUids is list && data.participantUids.size() <= 200 &&
+             data.activeMemberUids is list && data.activeMemberUids.size() <= 200 &&
+             data.status in ['RINGING', 'ACTIVE', 'ENDED'] &&
+             (!('lowDataMode' in data) || data.lowDataMode is bool) &&
+             data.createdAtMs is number &&
+             data.updatedAtMs is number &&
+             data.expiresAtMs is number &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    match /station_calls/{callId} {
+      allow read: if isSignedIn() && (
+                     isSameStationAsUser(resource.data.oicStationCode) ||
+                     request.auth.uid in resource.data.participantUids ||
+                     resource.data.initiatorUid == request.auth.uid ||
+                     resource.data.targetUid == request.auth.uid
+                  );
+      allow create: if isSignedIn() &&
+                       incoming().initiatorUid == request.auth.uid &&
+                       isSameStationAsUser(incoming().oicStationCode) &&
+                       isValidStationCallSession(incoming());
+      allow update: if isSignedIn() &&
+                       (isSameStationAsUser(existing().oicStationCode) || request.auth.uid in existing().participantUids) &&
+                       incoming().oicStationCode == existing().oicStationCode &&
+                       incoming().initiatorUid == existing().initiatorUid &&
+                       isValidStationCallSession(incoming());
+      allow delete: if isSignedIn() && (
+                       existing().initiatorUid == request.auth.uid ||
+                       isSameStationAsUser(existing().oicStationCode)
+                    );
+
+      match /participants/{participantUid} {
+        allow read: if isSignedIn() && (
+                       resource.data.uid == request.auth.uid ||
+                       isSameStationAsUser(resource.data.oicStationCode)
+                    );
+        allow create, update: if isSignedIn() &&
+                                 request.auth.uid == participantUid &&
+                                 incoming().uid == request.auth.uid &&
+                                 isSameStationAsUser(incoming().oicStationCode) &&
+                                 incoming().state in ['RINGING', 'JOINED', 'DECLINED', 'LEFT'] &&
+                                 (!('photoBase64' in incoming()) || (incoming().photoBase64 is string && incoming().photoBase64.size() <= 160000));
+        allow delete: if isSignedIn() && (
+                         resource.data.uid == request.auth.uid ||
+                         isSameStationAsUser(resource.data.oicStationCode)
+                      );
+      }
+
+      match /video_slots/{slotUid} {
+        allow read: if isSignedIn() && (
+                       resource.data.uid == request.auth.uid ||
+                       isSameStationAsUser(resource.data.oicStationCode)
+                    );
+        allow create, update: if isSignedIn() &&
+                                 incoming().uid == request.auth.uid &&
+                                 isSameStationAsUser(incoming().oicStationCode) &&
+                                 incoming().seq is number && incoming().seq >= 0 &&
+                                 incoming().jpegBase64 is string && incoming().jpegBase64.size() <= 450000 &&
+                                 incoming().width is number && incoming().height is number &&
+                                 incoming().timestampMs is number;
+        allow delete: if isSignedIn() && (
+                         resource.data.uid == request.auth.uid ||
+                         isSameStationAsUser(resource.data.oicStationCode)
+                      );
+      }
+
+      match /audio_slots/{slotKey} {
+        allow read: if isSignedIn() && (
+                       resource.data.uid == request.auth.uid ||
+                       isSameStationAsUser(resource.data.oicStationCode)
+                    );
+        allow create, update: if isSignedIn() &&
+                                 incoming().uid == request.auth.uid &&
+                                 isSameStationAsUser(incoming().oicStationCode) &&
+                                 incoming().slotIndex is number && incoming().slotIndex >= 0 && incoming().slotIndex < 16 &&
+                                 incoming().seq is number && incoming().seq >= 0 &&
+                                 incoming().adpcmBase64 is string && incoming().adpcmBase64.size() <= 150000 &&
+                                 incoming().sampleRate is number && incoming().sampleRate >= 8000 && incoming().sampleRate <= 48000 &&
+                                 incoming().sampleCount is number && incoming().sampleCount >= 0 &&
+                                 incoming().timestampMs is number;
+        allow delete: if isSignedIn() && (
+                         resource.data.uid == request.auth.uid ||
+                         isSameStationAsUser(resource.data.oicStationCode)
+                      );
+      }
+    }
+
+    function isValidStationBulletin(data) {
+      return data.oicStationCode is string && data.oicStationCode.size() >= 1 && data.oicStationCode.size() <= 64 &&
+             data.category in ['WARRANT', 'IMPORTANT_NOTICE', 'MISSING_WANTED', 'TRAFFIC_ORDER'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('referenceNumber' in data) || (data.referenceNumber is string && data.referenceNumber.size() <= 80)) &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 1500)) &&
+             data.priority in ['NORMAL', 'URGENT'] &&
+             data.warrantStatus in ['ACTIVE', 'EXECUTED', 'INFO'] &&
+             data.attachmentType in ['NONE', 'IMAGE', 'PDF', 'FILE'] &&
+             (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 200)) &&
+             (!('attachmentMimeType' in data) || (data.attachmentMimeType is string && data.attachmentMimeType.size() <= 120)) &&
+             (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is number && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 10485760)) &&
+             (!('attachmentChunkCount' in data) || (data.attachmentChunkCount is number && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 40)) &&
+             data.senderUid is string &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+             data.senderRole in ['OIC', 'ADMIN_BRANCH', 'OFFICER'] &&
+             (!('senderRank' in data) || data.senderRank is string) &&
+             (!('senderBadge' in data) || data.senderBadge is string) &&
+             (!('senderPhotoBase64' in data) || (data.senderPhotoBase64 is string && data.senderPhotoBase64.size() <= 160000)) &&
+             data.createdAtMs is number &&
+             (!('updatedAtMs' in data) || data.updatedAtMs is number) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /station_bulletins/{bulletinId} {
+      allow read: if isSignedIn() && (
+                     resource.data.senderUid == request.auth.uid ||
+                     isSameStationAsUser(resource.data.oicStationCode)
+                  );
+      allow create: if isSignedIn() &&
+                       incoming().senderUid == request.auth.uid &&
+                       isSameStationAsUser(incoming().oicStationCode) &&
+                       isValidStationBulletin(incoming());
+      allow update: if isSignedIn() &&
+                       incoming().oicStationCode == existing().oicStationCode &&
+                       incoming().senderUid == existing().senderUid &&
+                       isValidStationBulletin(incoming()) && (
+                         existing().senderUid == request.auth.uid ||
+                         isOIC() ||
+                         (isSameStationAsUser(existing().oicStationCode) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['warrantStatus', 'updatedAtMs']))
+                       );
+      allow delete: if isSignedIn() && (
+                       resource.data.senderUid == request.auth.uid ||
+                       isOIC()
+                    );
+
+      match /chunks/{chunkIndex} {
+        allow read: if isSignedIn() && (
+                       resource.data.senderUid == request.auth.uid ||
+                       isSameStationAsUser(resource.data.oicStationCode)
+                    );
+        allow create: if isSignedIn() &&
+                         incoming().senderUid == request.auth.uid &&
+                         isSameStationAsUser(incoming().oicStationCode) &&
+                         incoming().oicStationCode is string &&
+                         incoming().oicStationCode.size() >= 1 &&
+                         incoming().oicStationCode.size() <= 64 &&
+                         incoming().chunkIndex is number &&
+                         incoming().chunkIndex >= 0 &&
+                         incoming().chunkIndex < 40 &&
+                         incoming().data is string &&
+                         incoming().data.size() >= 1 &&
+                         incoming().data.size() <= 750000;
+        allow delete: if isSignedIn() && (
+                         resource.data.senderUid == request.auth.uid ||
+                         isOIC()
                       );
       }
     }

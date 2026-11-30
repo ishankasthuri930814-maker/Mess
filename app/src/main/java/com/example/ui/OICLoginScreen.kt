@@ -178,8 +178,9 @@ fun OICLoginScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
+                            .heightIn(min = 50.dp),
                         shape = RoundedCornerShape(25.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BadgeGoldBright,
                             contentColor = PoliceNavyDark
@@ -197,7 +198,8 @@ fun OICLoginScreen(
                                 "Google සමඟ OIC පිවිසුම",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
-                                color = PoliceNavyDark
+                                color = PoliceNavyDark,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }

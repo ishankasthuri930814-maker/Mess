@@ -73,9 +73,21 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Base64
+import com.example.data.CallVideoFrame
 import com.example.data.LiveMonitorSession
+import com.example.data.PrivateChatMessage
+import com.example.data.PrivateChatThread
+import com.example.data.PrivateChatThreadSummary
+import com.example.data.StationBulletin
+import com.example.data.StationCallParticipant
+import com.example.data.StationCallSession
+import com.example.streaming.CallMediaEngine
 import com.example.streaming.LiveMonitorService
+import com.example.util.DutyHoursCalculator
+import com.example.util.DutyHoursSnapshot
 import com.example.util.LiveMediaCodecUtils
+import com.example.util.ProfilePhotoUtils
+import androidx.lifecycle.LifecycleOwner
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -232,6 +244,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             .putBoolean("cached_has_camera_permission", user.hasCameraPermission)
             .putBoolean("cached_has_mic_permission", user.hasMicPermission)
             .putString("cached_admin_secret_seed", user.adminSecretSeed)
+            .putString("cached_profile_photo_base64", user.profilePhotoBase64.take(150_000))
             .putBoolean("explicit_logout", false)
             .commit()
     }
@@ -261,13 +274,16 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             hideDutyStatus = prefs.getBoolean("cached_hide_duty_status", false),
             hasCameraPermission = prefs.getBoolean("cached_has_camera_permission", false),
             hasMicPermission = prefs.getBoolean("cached_has_mic_permission", false),
-            adminSecretSeed = prefs.getString("cached_admin_secret_seed", "") ?: ""
+            adminSecretSeed = prefs.getString("cached_admin_secret_seed", "") ?: "",
+            profilePhotoBase64 = prefs.getString("cached_profile_photo_base64", "") ?: ""
         )
     }
 
     private fun teamDutyPrefKey(uid: String) = "active_team_duty_id_$uid"
     private fun lastReadNotifPrefKey(uid: String) = "last_read_notif_ms_$uid"
     private fun lastReadChatPrefKey(uid: String) = "last_read_chat_ms_$uid"
+    private fun lastReadPrivatePrefKey(uid: String, threadId: String) = "last_read_priv_${uid}_$threadId"
+    private fun lastReadBulletinPrefKey(uid: String) = "last_read_bulletin_ms_$uid"
     private fun adminUnlockedPrefKey(uid: String) = "admin_unlocked_date_$uid"
 
     private fun clearCachedAppUser() {
@@ -293,6 +309,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             .remove("cached_has_camera_permission")
             .remove("cached_has_mic_permission")
             .remove("cached_admin_secret_seed")
+            .remove("cached_profile_photo_base64")
             .remove("active_team_duty_id")
             .remove("admin_unlocked_date")
             .remove("is_registered")
@@ -523,6 +540,9 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     private val _isOicMonitorMuted = MutableStateFlow(false)
     val isOicMonitorMuted: StateFlow<Boolean> = _isOicMonitorMuted.asStateFlow()
+
+    private val _oicLiveAudioSampleRateHz = MutableStateFlow(LiveMediaCodecUtils.HIGH_VOICE_SAMPLE_RATE)
+    val oicLiveAudioSampleRateHz: StateFlow<Int> = _oicLiveAudioSampleRateHz.asStateFlow()
 
     private var oicAudioPlaybackJob: Job? = null
     private var lastPlayedAudioSeq: Long = 0L
@@ -758,42 +778,70 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         oicAudioPlaybackJob?.cancel()
         lastPlayedAudioSeq = 0L
         oicAudioPlaybackJob = viewModelScope.launch(Dispatchers.IO) {
-            val sampleRate = LiveMediaCodecUtils.AUDIO_SAMPLE_RATE
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(sampleRate)
             var track: AudioTrack? = null
-            try {
-                track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setBufferSizeInBytes(minBuf * 3)
-                    .build()
-                track.play()
+            var trackSampleRate = 0
 
+            fun ensureTrack(sampleRateHz: Int): AudioTrack? {
+                val safeRate = LiveMediaCodecUtils.clampAudioSampleRate(sampleRateHz)
+                if (track != null && trackSampleRate == safeRate && track?.state == AudioTrack.STATE_INITIALIZED) {
+                    return track
+                }
+                try {
+                    track?.pause()
+                    track?.flush()
+                    track?.release()
+                } catch (_: Exception) {
+                }
+                val minBuf = AudioTrack.getMinBufferSize(
+                    safeRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(safeRate / 2)
+                return try {
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(safeRate)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setBufferSizeInBytes(minBuf * 4)
+                        .build()
+                        .also {
+                            it.play()
+                            track = it
+                            trackSampleRate = safeRate
+                            _oicLiveAudioSampleRateHz.value = safeRate
+                        }
+                } catch (e: Exception) {
+                    Log.w("PoliceViewModel", "Failed building OIC AudioTrack at $safeRate Hz", e)
+                    track = null
+                    trackSampleRate = 0
+                    null
+                }
+            }
+
+            try {
                 repository.observeAudioChunks(sessionId).collect { chunks ->
                     for (chunk in chunks) {
                         if (chunk.seq <= lastPlayedAudioSeq) continue
                         lastPlayedAudioSeq = chunk.seq
                         if (!_isOicMonitorMuted.value && chunk.adpcmBase64.isNotBlank() && chunk.sampleCount > 0) {
                             try {
+                                val targetRate = LiveMediaCodecUtils.clampAudioSampleRate(chunk.sampleRate)
+                                val activeTrack = ensureTrack(targetRate) ?: continue
                                 val bytes = Base64.decode(chunk.adpcmBase64, Base64.DEFAULT)
-                                val pcm = LiveMediaCodecUtils.decodeImaAdpcm(bytes, chunk.sampleCount)
-                                if (pcm.isNotEmpty()) {
+                                val decoded = LiveMediaCodecUtils.decodeImaAdpcm(bytes, chunk.sampleCount)
+                                if (decoded.isNotEmpty()) {
+                                    val pcm = LiveMediaCodecUtils.smoothPcmChunkBoundaries(decoded)
                                     var peak = 0
                                     val step = (pcm.size / 64).coerceAtLeast(1)
                                     var i = 0
@@ -803,7 +851,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                                         i += step
                                     }
                                     _oicLiveAudioLevel.value = (peak / 12000f).coerceIn(0.05f, 1f)
-                                    track.write(pcm, 0, pcm.size)
+                                    activeTrack.write(pcm, 0, pcm.size)
                                 }
                             } catch (_: Exception) {
                             }
@@ -837,6 +885,18 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         val nextLens = if (session.lensFacing == "FRONT") "BACK" else "FRONT"
         viewModelScope.launch {
             repository.updateLiveMonitorControl(session.sessionId, lensFacing = nextLens)
+        }
+    }
+
+    fun toggleOicLiveLowDataMode() {
+        val session = oicLiveMonitorSession.value ?: return
+        val nextLowData = !session.lowDataMode
+        viewModelScope.launch {
+            repository.updateLiveMonitorControl(session.sessionId, lowDataMode = nextLowData)
+            _userMessage.emit(
+                if (nextLowData) "අඩු ඩේටා වීඩියෝ ප්‍රකාරය (Low Data Mode) සක්‍රිය කරන ලදී"
+                else "සාමාන්‍ය HD වීඩියෝ ප්‍රකාරය සක්‍රිය කරන ලදී"
+            )
         }
     }
 
@@ -1206,20 +1266,139 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         }
     }
 
-    // --- Real-time Station Chat Room (OIC + Admin Branch + Officers) ---
+    // --- Foreground & Map UI Visibility Tracking ---
+    private val _isAppInForeground = MutableStateFlow(true)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _isMapUiVisible = MutableStateFlow(false)
+    val isMapUiVisible: StateFlow<Boolean> = _isMapUiVisible.asStateFlow()
+
+    private val _pendingOpenChatHub = MutableStateFlow(false)
+    val pendingOpenChatHub: StateFlow<Boolean> = _pendingOpenChatHub.asStateFlow()
+
+    private val _pendingOpenPrivateThreadId = MutableStateFlow<String?>(null)
+    val pendingOpenPrivateThreadId: StateFlow<String?> = _pendingOpenPrivateThreadId.asStateFlow()
+
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+    }
+
+    fun setMapUiVisible(visible: Boolean) {
+        if (_isMapUiVisible.value == visible) return
+        _isMapUiVisible.value = visible
+        val user = _appUser.value ?: return
+        if (user.status == "APPROVED") {
+            if (visible && hasLocationPermission()) {
+                startRealtimeLocationUpdates()
+                refreshCurrentLocation(showFeedback = false)
+            } else if (!visible && user.role == "OFFICER" && user.isOnDuty && BackgroundLocationService.isRunning.value) {
+                stopRealtimeLocationUpdates()
+            }
+        }
+    }
+
+    fun openChatFromNotification(threadId: String? = null) {
+        _pendingOpenChatHub.value = true
+        if (!threadId.isNullOrBlank()) {
+            _pendingOpenPrivateThreadId.value = threadId
+            val user = _appUser.value
+            val myUid = user?.uid ?: ""
+            if (myUid.isNotBlank()) {
+                val peerUid = threadId.split("__").firstOrNull { it.isNotBlank() && it != myUid }
+                if (!peerUid.isNullOrBlank()) {
+                    val peer = stationAllUsers.value.firstOrNull { it.uid == peerUid }
+                    if (peer != null) {
+                        openPrivateChat(peer)
+                    }
+                }
+            }
+        }
+    }
+
+    fun consumePendingChatHub() {
+        _pendingOpenChatHub.value = false
+        val pendingThread = _pendingOpenPrivateThreadId.value
+        val myUid = _appUser.value?.uid ?: ""
+        if (!pendingThread.isNullOrBlank() && myUid.isNotBlank() && _activePrivatePeer.value == null) {
+            val peerUid = pendingThread.split("__").firstOrNull { it.isNotBlank() && it != myUid }
+            val peer = if (!peerUid.isNullOrBlank()) stationAllUsers.value.firstOrNull { it.uid == peerUid } else null
+            if (peer != null) {
+                openPrivateChat(peer)
+                _pendingOpenPrivateThreadId.value = null
+            }
+        }
+    }
+
+    fun updateOwnProfilePhoto(
+        photoUri: Uri?,
+        context: Context = getApplication(),
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val current = _appUser.value
+        val uid = auth.currentUser?.uid ?: current?.uid
+        if (uid.isNullOrBlank()) {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            val encoded = if (photoUri != null) {
+                withContext(Dispatchers.IO) {
+                    ProfilePhotoUtils.decodeUriToCompressedBase64(context, photoUri)
+                } ?: run {
+                    _userMessage.emit("තෝරාගත් ඡායාරූපය සැකසීමට නොහැකි විය.")
+                    onComplete(false)
+                    return@launch
+                }
+            } else {
+                ""
+            }
+            val result = repository.updateProfilePhoto(uid, encoded)
+            if (result.isSuccess) {
+                if (current != null) {
+                    val updated = current.copy(profilePhotoBase64 = encoded)
+                    _appUser.value = updated
+                    cacheAppUser(updated)
+                }
+                _userMessage.emit(
+                    if (encoded.isNotBlank()) "පැතිකඩ ඡායාරූපය සාර්ථකව යාවත්කාලීන විය!"
+                    else "පැතිකඩ ඡායාරූපය ඉවත් කරන ලදී."
+                )
+                onComplete(true)
+            } else {
+                _userMessage.emit("පැතිකඩ ඡායාරූපය යාවත්කාලීන කිරීම අසාර්ථක විය.")
+                onComplete(false)
+            }
+        }
+    }
+
+    // --- Real-time Station Chat Room & Private 1-to-1 Chats ---
     private var baselineChatUid: String? = null
     private val playedChatMessageIds = mutableSetOf<String>()
+    private var baselinePrivateUid: String? = null
+    private val notifiedPrivateThreadWatermarks = mutableMapOf<String, Long>()
     private val _isChatDialogOpen = MutableStateFlow(false)
     private val _readChatMessageKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _lastReadChatMs = MutableStateFlow(
         auth.currentUser?.uid?.takeIf { it.isNotBlank() }?.let { prefs.getLong(lastReadChatPrefKey(it), 0L) } ?: 0L
     )
+    private val _privateReadRefreshTick = MutableStateFlow(0L)
 
     private val _stationChatError = MutableStateFlow<String?>(null)
     val stationChatError: StateFlow<String?> = _stationChatError.asStateFlow()
 
     private val _chatUploadProgress = MutableStateFlow<Float?>(null)
     val chatUploadProgress: StateFlow<Float?> = _chatUploadProgress.asStateFlow()
+
+    private val _activePrivatePeer = MutableStateFlow<AppUser?>(null)
+    val activePrivatePeer: StateFlow<AppUser?> = _activePrivatePeer.asStateFlow()
+
+    val activePrivateThreadId: StateFlow<String?> = combine(_appUser, _activePrivatePeer) { me, peer ->
+        if (me != null && peer != null && me.uid.isNotBlank() && peer.uid.isNotBlank()) {
+            PrivateChatMessage.buildThreadId(me.uid, peer.uid)
+        } else {
+            null
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val stationChatMessages: StateFlow<List<StationChatMessage>> = _appUser.flatMapLatest { user ->
@@ -1246,6 +1425,61 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val privateThreads: StateFlow<List<PrivateChatThread>> = _appUser.flatMapLatest { user ->
+        if (user != null && user.uid.isNotBlank() && user.status == "APPROVED") {
+            repository.observePrivateThreads(user.uid)
+        } else {
+            flow { emit(emptyList<PrivateChatThread>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activePrivateMessages: StateFlow<List<PrivateChatMessage>> = combine(
+        _appUser,
+        activePrivateThreadId
+    ) { user, threadId -> Pair(user, threadId) }
+        .flatMapLatest { (user, threadId) ->
+            if (user != null && user.uid.isNotBlank() && !threadId.isNullOrBlank()) {
+                repository.observePrivateMessages(threadId, user.uid)
+            } else {
+                flow { emit(emptyList<PrivateChatMessage>()) }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    val privateThreadSummaries: StateFlow<List<PrivateChatThreadSummary>> = combine(
+        _appUser,
+        stationAllUsers,
+        privateThreads,
+        _privateReadRefreshTick
+    ) { me, users, threads, _ ->
+        val myUid = me?.uid ?: ""
+        if (myUid.isBlank()) return@combine emptyList()
+        val threadById = threads.associateBy { it.threadId.ifBlank { it.id } }
+        users.filter { it.uid.isNotBlank() && it.uid != myUid && !it.hiddenFromStationLists }
+            .map { peer ->
+                val tid = PrivateChatMessage.buildThreadId(myUid, peer.uid)
+                val thread = threadById[tid]
+                val lastRead = prefs.getLong(lastReadPrivatePrefKey(myUid, tid), 0L)
+                val unread = if (thread != null &&
+                    thread.lastSenderUid != myUid &&
+                    thread.lastMessageAtMs > lastRead
+                ) 1 else 0
+                PrivateChatThreadSummary(
+                    peer = peer,
+                    threadId = tid,
+                    lastMessage = thread?.lastMessage.orEmpty(),
+                    lastMessageAtMs = thread?.lastMessageAtMs ?: 0L,
+                    unreadCount = unread
+                )
+            }
+            .sortedWith(
+                compareByDescending<PrivateChatThreadSummary> { it.unreadCount }
+                    .thenByDescending { it.lastMessageAtMs }
+                    .thenBy { it.peer.displayName.lowercase() }
+            )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
     val unreadChatCount: StateFlow<Int> = combine(
         stationChatMessages,
         _lastReadChatMs,
@@ -1253,7 +1487,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         _isChatDialogOpen,
         _readChatMessageKeys
     ) { messages, lastReadMs, user, isOpen, readKeys ->
-        if (isOpen) return@combine 0
+        if (isOpen && _activePrivatePeer.value == null) return@combine 0
         val myUid = user?.uid ?: ""
         val baseline = max(lastReadMs, 0L)
         messages.count { msg ->
@@ -1262,12 +1496,47 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0)
 
+    val totalUnreadPrivateCount: StateFlow<Int> = privateThreadSummaries.map { list ->
+        list.sumOf { it.unreadCount }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0)
+
+    val totalUnreadChatCount: StateFlow<Int> = combine(
+        unreadChatCount,
+        totalUnreadPrivateCount
+    ) { groupCount, privCount ->
+        groupCount + privCount
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0)
+
     fun setChatDialogOpen(open: Boolean) {
         _isChatDialogOpen.value = open
-        markChatAsRead()
+        if (_activePrivatePeer.value == null) {
+            markChatAsRead()
+        } else if (!open) {
+            _activePrivatePeer.value = null
+        }
         if (open) {
             triggerExpiredChatCleanup(force = false)
         }
+    }
+
+    fun openPrivateChat(peer: AppUser) {
+        _activePrivatePeer.value = peer
+        val me = _appUser.value ?: return
+        val tid = PrivateChatMessage.buildThreadId(me.uid, peer.uid)
+        markPrivateThreadRead(tid)
+    }
+
+    fun closePrivateChat() {
+        _activePrivatePeer.value = null
+        markChatAsRead()
+    }
+
+    fun markPrivateThreadRead(threadId: String, latestMsgTs: Long = System.currentTimeMillis()) {
+        val myUid = _appUser.value?.uid ?: activeOfficerUid.value
+        if (myUid.isBlank() || threadId.isBlank()) return
+        val watermark = maxOf(System.currentTimeMillis(), latestMsgTs)
+        prefs.edit().putLong(lastReadPrivatePrefKey(myUid, threadId), watermark).apply()
+        _privateReadRefreshTick.value = System.currentTimeMillis()
     }
 
     fun markChatAsRead() {
@@ -1293,6 +1562,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         lastChatPruneMs = now
         viewModelScope.launch(Dispatchers.IO) {
             repository.pruneExpiredStationChatData(getApplication(), station)
+            repository.pruneExpiredPrivateChats(getApplication(), user.uid)
         }
     }
 
@@ -1302,6 +1572,201 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     suspend fun resolveChatAttachmentFile(message: StationChatMessage): Result<File> {
         return repository.downloadChatAttachmentToCache(getApplication(), message)
+    }
+
+    suspend fun resolvePrivateAttachmentFile(message: PrivateChatMessage): Result<File> {
+        return repository.downloadPrivateAttachmentToCache(getApplication(), message)
+    }
+
+    // --- Real-Time Warrants & Important Notices Board (වරෙන්තු සහ වැදගත් දැන්වීම්) ---
+    private var baselineBulletinUid: String? = null
+    private val notifiedBulletinIds = mutableSetOf<String>()
+    private val _isBulletinDialogOpen = MutableStateFlow(false)
+    private val _pendingOpenBulletinBoard = MutableStateFlow(false)
+    val pendingOpenBulletinBoard: StateFlow<Boolean> = _pendingOpenBulletinBoard.asStateFlow()
+    private val _lastReadBulletinMs = MutableStateFlow(
+        auth.currentUser?.uid?.takeIf { it.isNotBlank() }?.let { prefs.getLong(lastReadBulletinPrefKey(it), 0L) } ?: 0L
+    )
+    private val _bulletinUploadProgress = MutableStateFlow<Float?>(null)
+    val bulletinUploadProgress: StateFlow<Float?> = _bulletinUploadProgress.asStateFlow()
+    private val _stationBulletinError = MutableStateFlow<String?>(null)
+    val stationBulletinError: StateFlow<String?> = _stationBulletinError.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val stationBulletins: StateFlow<List<StationBulletin>> = _appUser.flatMapLatest { user ->
+        val stationCode = user?.oicStationCode
+        if (user != null && user.uid.isNotBlank() && user.status == "APPROVED" && !stationCode.isNullOrBlank()) {
+            repository.observeStationBulletins(stationCode)
+                .onEach { _stationBulletinError.value = null }
+                .catch { e ->
+                    val firestoreErr = generateSequence<Throwable>(e) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (e is CancellationException && firestoreErr == null) throw e
+                    Log.w("PoliceViewModel", "Error observing station bulletins", e)
+                    _stationBulletinError.value = if (firestoreErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        "වරෙන්තු / දැන්වීම් කියවීමට අවසර නොමැත (Permission Denied)."
+                    } else {
+                        "වරෙන්තු / දැන්වීම් ලබාගැනීමේ දෝෂයකි."
+                    }
+                    emit(emptyList())
+                }
+        } else {
+            _stationBulletinError.value = null
+            flow { emit(emptyList<StationBulletin>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val unreadBulletinCount: StateFlow<Int> = combine(
+        stationBulletins,
+        _lastReadBulletinMs,
+        _appUser,
+        _isBulletinDialogOpen
+    ) { list, lastRead, user, isOpen ->
+        if (isOpen) return@combine 0
+        val myUid = user?.uid.orEmpty()
+        list.count { item ->
+            item.senderUid != myUid && item.effectiveTimestampMs() > lastRead
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0)
+
+    fun openBulletinBoardFromNotification() {
+        _pendingOpenBulletinBoard.value = true
+    }
+
+    fun consumePendingBulletinBoard() {
+        _pendingOpenBulletinBoard.value = false
+    }
+
+    fun setBulletinDialogOpen(open: Boolean) {
+        _isBulletinDialogOpen.value = open
+        if (open) {
+            markBulletinsAsRead()
+        }
+    }
+
+    fun markBulletinsAsRead() {
+        val list = stationBulletins.value
+        val maxTs = list.maxOfOrNull { it.effectiveTimestampMs() } ?: 0L
+        val watermark = maxOf(System.currentTimeMillis(), maxTs)
+        _lastReadBulletinMs.value = watermark
+        val uid = activeOfficerUid.value.ifBlank { auth.currentUser?.uid ?: "" }
+        if (uid.isNotBlank()) {
+            prefs.edit().putLong(lastReadBulletinPrefKey(uid), watermark).apply()
+        }
+    }
+
+    fun publishStationBulletin(
+        category: String,
+        title: String,
+        referenceNumber: String,
+        description: String,
+        isUrgent: Boolean,
+        attachmentUri: Uri? = null,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val user = _appUser.value
+        if (user == null || user.uid.isBlank()) {
+            onError("ප්‍රකාශයට පත් කිරීමට කරුණාකර ගිණුමට පුරනය වන්න.")
+            return
+        }
+        val stationCode = user.oicStationCode?.trim().orEmpty()
+        if (stationCode.isBlank()) {
+            onError("ඔබගේ පොලිස් ස්ථාන කේතය හමු නොවීය.")
+            return
+        }
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) {
+            onError("කරුණාකර වරෙන්තු / දැන්වීම් මාතෘකාව ඇතුළත් කරන්න.")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                var prepared: PreparedAttachment? = null
+                if (attachmentUri != null) {
+                    _bulletinUploadProgress.value = 0.04f
+                    prepared = prepareAttachmentBytes(attachmentUri)
+                }
+                val bulletin = StationBulletin(
+                    oicStationCode = stationCode,
+                    category = category,
+                    title = cleanTitle,
+                    referenceNumber = referenceNumber.trim(),
+                    description = description.trim(),
+                    priority = if (isUrgent) "URGENT" else "NORMAL",
+                    warrantStatus = if (category == StationBulletin.CATEGORY_WARRANT) "ACTIVE" else "INFO",
+                    attachmentType = prepared?.inferredType ?: "NONE",
+                    attachmentName = prepared?.fileName ?: "",
+                    attachmentMimeType = prepared?.mimeType ?: "",
+                    attachmentSizeBytes = prepared?.bytes?.size?.toLong() ?: 0L,
+                    senderUid = user.uid,
+                    senderName = user.displayName.ifBlank { user.email },
+                    senderRole = user.role,
+                    senderRank = user.rank,
+                    senderBadge = user.badgeNumber,
+                    senderPhotoBase64 = user.profilePhotoBase64
+                )
+                val res = repository.publishStationBulletin(
+                    bulletin = bulletin,
+                    fileBytes = prepared?.bytes,
+                    onProgress = { _bulletinUploadProgress.value = it }
+                )
+                _bulletinUploadProgress.value = null
+                if (res.isSuccess) {
+                    _stationBulletinError.value = null
+                    markBulletinsAsRead()
+                    onSuccess()
+                } else {
+                    onError(resolveChatSendError(res.exceptionOrNull()))
+                }
+            } catch (e: CancellationException) {
+                _bulletinUploadProgress.value = null
+                throw e
+            } catch (e: Exception) {
+                _bulletinUploadProgress.value = null
+                onError(resolveChatSendError(e))
+            }
+        }
+    }
+
+    fun toggleBulletinWarrantStatus(bulletin: StationBulletin) {
+        if (bulletin.id.isBlank() || bulletin.category != StationBulletin.CATEGORY_WARRANT) return
+        val nextStatus = if (bulletin.warrantStatus == "EXECUTED") "ACTIVE" else "EXECUTED"
+        viewModelScope.launch {
+            val res = repository.updateBulletinWarrantStatus(bulletin.id, nextStatus)
+            if (res.isSuccess) {
+                val msg = if (nextStatus == "EXECUTED") {
+                    "වරෙන්තුව ක්‍රියාත්මක කළ ලෙස සටහන් විය!"
+                } else {
+                    "වරෙන්තුව නැවත ක්‍රියාත්මක (Active) තත්ත්වයට පත් විය."
+                }
+                _userMessage.emit(msg)
+            } else {
+                _userMessage.emit(resolveChatSendError(res.exceptionOrNull()))
+            }
+        }
+    }
+
+    fun deleteStationBulletin(bulletin: StationBulletin) {
+        if (bulletin.id.isBlank()) return
+        viewModelScope.launch {
+            val res = repository.deleteStationBulletin(bulletin)
+            if (res.isSuccess) {
+                _userMessage.emit("දැන්වීම / වරෙන්තුව ඉවත් කරන ලදී.")
+            } else {
+                _userMessage.emit(resolveChatSendError(res.exceptionOrNull()))
+            }
+        }
+    }
+
+    fun getCachedBulletinAttachmentFile(bulletin: StationBulletin): File? {
+        return repository.getCachedBulletinAttachmentFile(getApplication(), bulletin)
+    }
+
+    suspend fun resolveBulletinAttachmentFile(bulletin: StationBulletin): Result<File> {
+        return repository.downloadBulletinAttachmentToCache(getApplication(), bulletin)
     }
 
     fun sendStationChatMessage(
@@ -1332,6 +1797,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 senderRole = user.role,
                 senderRank = user.rank,
                 senderBadge = user.badgeNumber,
+                senderPhotoBase64 = user.profilePhotoBase64,
                 message = cleanMessage,
                 messageType = "TEXT"
             )
@@ -1380,6 +1846,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     senderRole = user.role,
                     senderRank = user.rank,
                     senderBadge = user.badgeNumber,
+                    senderPhotoBase64 = user.profilePhotoBase64,
                     message = "🎤 හඬ පණිවිඩය (${ChatAttachmentUtils.formatDuration(durationMs)})",
                     messageType = "AUDIO",
                     attachmentName = voiceFile.name.ifBlank { "voice_${System.currentTimeMillis()}.m4a" },
@@ -1399,8 +1866,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     markChatAsRead()
                     onSuccess()
                 } else {
-                    val errMsg = resolveChatSendError(result.exceptionOrNull())
-                    onError(errMsg)
+                    onError(resolveChatSendError(result.exceptionOrNull()))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1431,92 +1897,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             try {
                 _chatUploadProgress.value = 0.03f
-                val appCtx = getApplication<Application>()
-                val resolver = appCtx.contentResolver
-                val rawMime = resolver.getType(uri).orEmpty()
-                var fileName = ""
-                var reportedSize = -1L
-                resolver.query(uri, null, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (nameIdx >= 0) fileName = cursor.getString(nameIdx).orEmpty()
-                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) reportedSize = cursor.getLong(sizeIdx)
-                    }
-                }
-                if (fileName.isBlank()) {
-                    fileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
-                        ?: "file_${System.currentTimeMillis()}"
-                }
-
-                val inferredType = ChatAttachmentUtils.inferMessageType(rawMime, fileName)
-                if (reportedSize > ChatAttachmentUtils.MAX_ATTACHMENT_BYTES && inferredType != "IMAGE") {
-                    _chatUploadProgress.value = null
-                    onError("ගොනුව 10 MB ට වඩා අඩු විය යුතුය (${ChatAttachmentUtils.formatFileSize(reportedSize)}).")
-                    return@launch
-                }
-
-                val rawBytes = withContext(Dispatchers.IO) {
-                    if (inferredType == "IMAGE" && (reportedSize > 3_500_000L || reportedSize <= 0L)) {
-                        // Read up to 25 MB image and optimize cleanly if > 3.5 MB so modern phone photos stay crisp & <10MB
-                        val inputBytes = resolver.openInputStream(uri)?.use { stream ->
-                            val out = ByteArrayOutputStream()
-                            val buf = ByteArray(16 * 1024)
-                            var total = 0L
-                            while (true) {
-                                val read = stream.read(buf)
-                                if (read <= 0) break
-                                total += read
-                                if (total > 25L * 1024L * 1024L) {
-                                    throw IllegalArgumentException("ඡායාරූපය ඉතා විශාලයි (> 25 MB).")
-                                }
-                                out.write(buf, 0, read)
-                            }
-                            out.toByteArray()
-                        } ?: throw IllegalStateException("ඡායාරූපය කියවිය නොහැක.")
-                        if (inputBytes.size <= 3_500_000) {
-                            inputBytes
-                        } else {
-                            val compressed = ImageCompressor.compressImageToTargetMaxBytes(
-                                context = appCtx,
-                                uri = uri,
-                                maxBytes = ChatAttachmentUtils.MAX_ATTACHMENT_BYTES.toInt()
-                            )
-                            compressed ?: inputBytes
-                        }
-                    } else {
-                        resolver.openInputStream(uri)?.use { stream ->
-                            val out = ByteArrayOutputStream()
-                            val buf = ByteArray(16 * 1024)
-                            var total = 0L
-                            while (true) {
-                                val read = stream.read(buf)
-                                if (read <= 0) break
-                                total += read
-                                if (total > ChatAttachmentUtils.MAX_ATTACHMENT_BYTES) {
-                                    throw IllegalArgumentException("ගොනුව 10 MB ට වඩා අඩු විය යුතුය.")
-                                }
-                                out.write(buf, 0, read)
-                            }
-                            out.toByteArray()
-                        } ?: throw IllegalStateException("තෝරාගත් ගොනුව කියවීමට නොහැක.")
-                    }
-                }
-
-                if (!ChatAttachmentUtils.isWithinSizeLimit(rawBytes.size.toLong())) {
-                    _chatUploadProgress.value = null
-                    onError("ගොනුව 10 MB ට වඩා අඩු විය යුතුය (${ChatAttachmentUtils.formatFileSize(rawBytes.size.toLong())}).")
-                    return@launch
-                }
-
-                val finalMime = rawMime.ifBlank {
-                    when (inferredType) {
-                        "PDF" -> "application/pdf"
-                        "IMAGE" -> "image/jpeg"
-                        "AUDIO" -> "audio/mp4"
-                        else -> "application/octet-stream"
-                    }
-                }
+                val prepared = prepareAttachmentBytes(uri)
                 val chatMsg = StationChatMessage(
                     oicStationCode = stationCode,
                     senderUid = user.uid,
@@ -1524,15 +1905,16 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     senderRole = user.role,
                     senderRank = user.rank,
                     senderBadge = user.badgeNumber,
+                    senderPhotoBase64 = user.profilePhotoBase64,
                     message = captionText.trim(),
-                    messageType = inferredType,
-                    attachmentName = fileName,
-                    attachmentMimeType = finalMime,
-                    attachmentSizeBytes = rawBytes.size.toLong()
+                    messageType = prepared.inferredType,
+                    attachmentName = prepared.fileName,
+                    attachmentMimeType = prepared.mimeType,
+                    attachmentSizeBytes = prepared.bytes.size.toLong()
                 )
                 val result = repository.sendStationChatWithAttachment(
                     chatMessage = chatMsg,
-                    fileBytes = rawBytes,
+                    fileBytes = prepared.bytes,
                     onProgress = { _chatUploadProgress.value = it }
                 )
                 _chatUploadProgress.value = null
@@ -1549,6 +1931,576 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             } catch (e: Exception) {
                 _chatUploadProgress.value = null
                 onError(resolveChatSendError(e))
+            }
+        }
+    }
+
+    fun sendPrivateTextMessage(
+        peer: AppUser,
+        messageText: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val user = _appUser.value
+        if (user == null || user.uid.isBlank() || peer.uid.isBlank()) {
+            onError("පණිවිඩ යැවීමට ගිණුමට පුරනය වී සිටිය යුතුය.")
+            return
+        }
+        val stationCode = user.oicStationCode?.trim().orEmpty()
+        val cleanText = messageText.trim()
+        if (cleanText.isBlank()) {
+            onError("කරුණාකර පණිවිඩයක් ඇතුළත් කරන්න.")
+            return
+        }
+        viewModelScope.launch {
+            val threadId = PrivateChatMessage.buildThreadId(user.uid, peer.uid)
+            val msg = PrivateChatMessage(
+                threadId = threadId,
+                participants = listOf(user.uid, peer.uid).sorted(),
+                oicStationCode = stationCode,
+                senderUid = user.uid,
+                senderName = user.displayName.ifBlank { user.email },
+                senderRole = user.role,
+                senderRank = user.rank,
+                senderBadge = user.badgeNumber,
+                senderPhotoBase64 = user.profilePhotoBase64,
+                recipientUid = peer.uid,
+                message = cleanText,
+                messageType = "TEXT"
+            )
+            val result = repository.sendPrivateTextMessage(msg)
+            if (result.isSuccess) {
+                markPrivateThreadRead(threadId)
+                onSuccess()
+            } else {
+                val errMsg = resolveChatSendError(result.exceptionOrNull())
+                _userMessage.emit(errMsg)
+                onError(errMsg)
+            }
+        }
+    }
+
+    fun sendPrivateVoiceNote(
+        peer: AppUser,
+        voiceFile: File,
+        durationMs: Long,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val user = _appUser.value
+        if (user == null || user.uid.isBlank() || peer.uid.isBlank()) {
+            onError("පණිවිඩ යැවීමට ගිණුමට පුරනය වී සිටිය යුතුය.")
+            return
+        }
+        val stationCode = user.oicStationCode?.trim().orEmpty()
+        viewModelScope.launch {
+            try {
+                _chatUploadProgress.value = 0.05f
+                val bytes = withContext(Dispatchers.IO) { voiceFile.readBytes() }
+                if (!ChatAttachmentUtils.isWithinSizeLimit(bytes.size.toLong())) {
+                    _chatUploadProgress.value = null
+                    onError("හඬ පණිවිඩය 10 MB ට වඩා අඩු විය යුතුය.")
+                    return@launch
+                }
+                val threadId = PrivateChatMessage.buildThreadId(user.uid, peer.uid)
+                val msg = PrivateChatMessage(
+                    threadId = threadId,
+                    participants = listOf(user.uid, peer.uid).sorted(),
+                    oicStationCode = stationCode,
+                    senderUid = user.uid,
+                    senderName = user.displayName.ifBlank { user.email },
+                    senderRole = user.role,
+                    senderRank = user.rank,
+                    senderBadge = user.badgeNumber,
+                    senderPhotoBase64 = user.profilePhotoBase64,
+                    recipientUid = peer.uid,
+                    message = "🎤 හඬ පණිවිඩය (${ChatAttachmentUtils.formatDuration(durationMs)})",
+                    messageType = "AUDIO",
+                    attachmentName = voiceFile.name.ifBlank { "voice_${System.currentTimeMillis()}.m4a" },
+                    attachmentMimeType = "audio/mp4",
+                    attachmentSizeBytes = bytes.size.toLong(),
+                    attachmentDurationMs = durationMs
+                )
+                val res = repository.sendPrivateWithAttachment(
+                    msg = msg,
+                    fileBytes = bytes,
+                    onProgress = { _chatUploadProgress.value = it }
+                )
+                _chatUploadProgress.value = null
+                voiceFile.delete()
+                if (res.isSuccess) {
+                    markPrivateThreadRead(threadId)
+                    onSuccess()
+                } else {
+                    onError(resolveChatSendError(res.exceptionOrNull()))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _chatUploadProgress.value = null
+                onError(resolveChatSendError(e))
+            }
+        }
+    }
+
+    fun sendPrivateAttachmentUri(
+        peer: AppUser,
+        uri: Uri,
+        captionText: String = "",
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val user = _appUser.value
+        if (user == null || user.uid.isBlank() || peer.uid.isBlank()) {
+            onError("පණිවිඩ යැවීමට ගිණුමට පුරනය වී සිටිය යුතුය.")
+            return
+        }
+        val stationCode = user.oicStationCode?.trim().orEmpty()
+        viewModelScope.launch {
+            try {
+                _chatUploadProgress.value = 0.03f
+                val prepared = prepareAttachmentBytes(uri)
+                val threadId = PrivateChatMessage.buildThreadId(user.uid, peer.uid)
+                val msg = PrivateChatMessage(
+                    threadId = threadId,
+                    participants = listOf(user.uid, peer.uid).sorted(),
+                    oicStationCode = stationCode,
+                    senderUid = user.uid,
+                    senderName = user.displayName.ifBlank { user.email },
+                    senderRole = user.role,
+                    senderRank = user.rank,
+                    senderBadge = user.badgeNumber,
+                    senderPhotoBase64 = user.profilePhotoBase64,
+                    recipientUid = peer.uid,
+                    message = captionText.trim(),
+                    messageType = prepared.inferredType,
+                    attachmentName = prepared.fileName,
+                    attachmentMimeType = prepared.mimeType,
+                    attachmentSizeBytes = prepared.bytes.size.toLong()
+                )
+                val res = repository.sendPrivateWithAttachment(
+                    msg = msg,
+                    fileBytes = prepared.bytes,
+                    onProgress = { _chatUploadProgress.value = it }
+                )
+                _chatUploadProgress.value = null
+                if (res.isSuccess) {
+                    markPrivateThreadRead(threadId)
+                    onSuccess()
+                } else {
+                    onError(resolveChatSendError(res.exceptionOrNull()))
+                }
+            } catch (e: CancellationException) {
+                _chatUploadProgress.value = null
+                throw e
+            } catch (e: Exception) {
+                _chatUploadProgress.value = null
+                onError(resolveChatSendError(e))
+            }
+        }
+    }
+
+    private data class PreparedAttachment(
+        val bytes: ByteArray,
+        val fileName: String,
+        val mimeType: String,
+        val inferredType: String
+    )
+
+    private suspend fun prepareAttachmentBytes(uri: Uri): PreparedAttachment {
+        val appCtx = getApplication<Application>()
+        val resolver = appCtx.contentResolver
+        val rawMime = resolver.getType(uri).orEmpty()
+        var fileName = ""
+        var reportedSize = -1L
+        resolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) fileName = cursor.getString(nameIdx).orEmpty()
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) reportedSize = cursor.getLong(sizeIdx)
+            }
+        }
+        if (fileName.isBlank()) {
+            fileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
+                ?: "file_${System.currentTimeMillis()}"
+        }
+        val inferredType = ChatAttachmentUtils.inferMessageType(rawMime, fileName)
+        if (reportedSize > ChatAttachmentUtils.MAX_ATTACHMENT_BYTES && inferredType != "IMAGE") {
+            throw IllegalArgumentException("ගොනුව 10 MB ට වඩා අඩු විය යුතුය (${ChatAttachmentUtils.formatFileSize(reportedSize)}).")
+        }
+        val rawBytes = withContext(Dispatchers.IO) {
+            if (inferredType == "IMAGE" && (reportedSize > 3_500_000L || reportedSize <= 0L)) {
+                val inputBytes = resolver.openInputStream(uri)?.use { stream ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > 25L * 1024L * 1024L) {
+                            throw IllegalArgumentException("ඡායාරූපය ඉතා විශාලයි (> 25 MB).")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray()
+                } ?: throw IllegalStateException("ඡායාරූපය කියවිය නොහැක.")
+                if (inputBytes.size <= 3_500_000) {
+                    inputBytes
+                } else {
+                    ImageCompressor.compressImageToTargetMaxBytes(
+                        context = appCtx,
+                        uri = uri,
+                        maxBytes = ChatAttachmentUtils.MAX_ATTACHMENT_BYTES.toInt()
+                    ) ?: inputBytes
+                }
+            } else {
+                resolver.openInputStream(uri)?.use { stream ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > ChatAttachmentUtils.MAX_ATTACHMENT_BYTES) {
+                            throw IllegalArgumentException("ගොනුව 10 MB ට වඩා අඩු විය යුතුය.")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray()
+                } ?: throw IllegalStateException("තෝරාගත් ගොනුව කියවීමට නොහැක.")
+            }
+        }
+        if (!ChatAttachmentUtils.isWithinSizeLimit(rawBytes.size.toLong())) {
+            throw IllegalArgumentException("ගොනුව 10 MB ට වඩා අඩු විය යුතුය (${ChatAttachmentUtils.formatFileSize(rawBytes.size.toLong())}).")
+        }
+        val finalMime = rawMime.ifBlank {
+            when (inferredType) {
+                "PDF" -> "application/pdf"
+                "IMAGE" -> "image/jpeg"
+                "AUDIO" -> "audio/mp4"
+                else -> "application/octet-stream"
+            }
+        }
+        return PreparedAttachment(
+            bytes = rawBytes,
+            fileName = fileName,
+            mimeType = finalMime,
+            inferredType = inferredType
+        )
+    }
+
+    // --- Station Group & Private Voice / Video Calls ---
+    private val callMediaEngine = CallMediaEngine(application, viewModelScope)
+    private val _activeCallId = MutableStateFlow<String?>(null)
+    private val _declinedCallIds = MutableStateFlow<Set<String>>(emptySet())
+    private val notifiedCallIds = mutableSetOf<String>()
+    private val _isCallMuted = MutableStateFlow(false)
+    val isCallMuted: StateFlow<Boolean> = _isCallMuted.asStateFlow()
+    private val _isCallSpeakerOn = MutableStateFlow(true)
+    val isCallSpeakerOn: StateFlow<Boolean> = _isCallSpeakerOn.asStateFlow()
+    private val _isCallCameraOn = MutableStateFlow(false)
+    val isCallCameraOn: StateFlow<Boolean> = _isCallCameraOn.asStateFlow()
+    private val _callUseFrontCamera = MutableStateFlow(true)
+    val callUseFrontCamera: StateFlow<Boolean> = _callUseFrontCamera.asStateFlow()
+
+    val callAudioLevel: StateFlow<Float> = callMediaEngine.audioLevel
+    val callSampleRateHz: StateFlow<Int> = callMediaEngine.activeSampleRateHz
+    val callSpeakingUids: StateFlow<Set<String>> = callMediaEngine.speakingUids
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val stationCalls: StateFlow<List<StationCallSession>> = _appUser.flatMapLatest { user ->
+        val stationCode = user?.oicStationCode
+        if (user != null && user.uid.isNotBlank() && user.status == "APPROVED" && !stationCode.isNullOrBlank()) {
+            repository.observeStationCalls(stationCode)
+        } else {
+            flow { emit(emptyList<StationCallSession>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeCallSession: StateFlow<StationCallSession?> = combine(
+        _activeCallId,
+        stationCalls
+    ) { activeId, calls ->
+        if (activeId.isNullOrBlank()) null
+        else calls.firstOrNull { it.callId == activeId || it.id == activeId }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val incomingRingingCall: StateFlow<StationCallSession?> = combine(
+        _appUser,
+        _activeCallId,
+        stationCalls,
+        _declinedCallIds
+    ) { user, activeId, calls, declined ->
+        if (user == null || user.uid.isBlank() || !activeId.isNullOrBlank()) return@combine null
+        calls.firstOrNull { call ->
+            val cleanId = call.callId.ifBlank { call.id }
+            val involved = call.callScope == "GROUP" || user.uid in call.participantUids || call.targetUid == user.uid
+            call.status in listOf("RINGING", "ACTIVE") &&
+                involved &&
+                call.initiatorUid != user.uid &&
+                user.uid !in call.activeMemberUids &&
+                cleanId !in declined
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeCallParticipants: StateFlow<List<StationCallParticipant>> = activeCallSession.flatMapLatest { call ->
+        if (call != null && call.callId.isNotBlank() && call.oicStationCode.isNotBlank()) {
+            repository.observeCallParticipants(call.callId, call.oicStationCode)
+        } else {
+            flow { emit(emptyList<StationCallParticipant>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeCallVideoFrames: StateFlow<Map<String, Bitmap>> = combine(
+        activeCallSession,
+        _appUser
+    ) { call, user -> Pair(call, user?.uid.orEmpty()) }
+        .flatMapLatest { (call, myUid) ->
+            if (call != null && call.callId.isNotBlank() && call.oicStationCode.isNotBlank()) {
+                repository.observeCallVideoSlots(call.callId, call.oicStationCode).map { frames ->
+                    withContext(Dispatchers.Default) {
+                        val map: MutableMap<String, Bitmap> = LinkedHashMap()
+                        for (frame in frames) {
+                            if (frame.uid == myUid || frame.jpegBase64.isBlank()) continue
+                            try {
+                                val bytes = Base64.decode(frame.jpegBase64, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
+                                    map[frame.uid] = bmp
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                        map as Map<String, Bitmap>
+                    }
+                }
+            } else {
+                flow<Map<String, Bitmap>> { emit(emptyMap()) }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyMap())
+
+    fun startGroupCall(callType: String) {
+        val me = _appUser.value ?: return
+        val members = stationAllUsers.value.filter { it.uid.isNotBlank() && !it.hiddenFromStationLists }
+        viewModelScope.launch {
+            val res = repository.startStationCall(
+                initiator = me,
+                stationUsers = members,
+                callScope = "GROUP",
+                callType = callType
+            )
+            if (res.isSuccess) {
+                val session = res.getOrThrow()
+                enterActiveCallSession(session, isVideo = callType == "VIDEO")
+            } else {
+                _userMessage.emit("කණ්ඩායම් ඇමතුම ආරම්භ කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun startPrivateCall(targetUser: AppUser, callType: String) {
+        val me = _appUser.value ?: return
+        if (targetUser.uid.isBlank() || targetUser.uid == me.uid) return
+        viewModelScope.launch {
+            val res = repository.startStationCall(
+                initiator = me,
+                stationUsers = listOf(me, targetUser),
+                callScope = "PRIVATE",
+                callType = callType,
+                targetUser = targetUser
+            )
+            if (res.isSuccess) {
+                val session = res.getOrThrow()
+                enterActiveCallSession(session, isVideo = callType == "VIDEO")
+            } else {
+                _userMessage.emit("පෞද්ගලික ඇමතුම ආරම්භ කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun answerCall(callId: String, asVideo: Boolean? = null) {
+        val me = _appUser.value ?: return
+        val targetCall = stationCalls.value.firstOrNull { it.callId == callId || it.id == callId }
+            ?: incomingRingingCall.value
+            ?: return
+        val useVideo = asVideo ?: (targetCall.callType == "VIDEO")
+        NotificationHelper.cancelCallNotification(getApplication(), targetCall.callId)
+        viewModelScope.launch {
+            repository.joinOrUpdateCallParticipant(
+                callId = targetCall.callId,
+                user = me,
+                state = "JOINED",
+                isMuted = false,
+                isCameraOn = useVideo && callMediaEngine.hasCameraPermission()
+            )
+            enterActiveCallSession(targetCall, isVideo = useVideo)
+        }
+    }
+
+    fun declineCall(callId: String) {
+        val me = _appUser.value ?: return
+        if (callId.isBlank()) return
+        _declinedCallIds.value = _declinedCallIds.value + callId
+        NotificationHelper.cancelCallNotification(getApplication(), callId)
+        viewModelScope.launch {
+            repository.joinOrUpdateCallParticipant(
+                callId = callId,
+                user = me,
+                state = "DECLINED",
+                isMuted = true,
+                isCameraOn = false
+            )
+        }
+    }
+
+    fun openCallFromNotification(callId: String) {
+        if (callId.isBlank()) return
+        _declinedCallIds.value = _declinedCallIds.value - callId
+    }
+
+    private fun enterActiveCallSession(session: StationCallSession, isVideo: Boolean) {
+        val me = _appUser.value ?: return
+        _activeCallId.value = session.callId
+        _isCallMuted.value = false
+        _isCallSpeakerOn.value = isVideo
+        _isCallCameraOn.value = isVideo && callMediaEngine.hasCameraPermission()
+        _callUseFrontCamera.value = true
+
+        callMediaEngine.startAudioEngine(
+            callId = session.callId,
+            myUid = me.uid,
+            speakerOn = isVideo,
+            isMutedProvider = { _isCallMuted.value },
+            onUploadChunk = { slotIdx, seq, b64, hz, count ->
+                repository.uploadCallAudioChunk(
+                    callId = session.callId,
+                    uid = me.uid,
+                    oicStationCode = session.oicStationCode,
+                    slotIndex = slotIdx,
+                    seq = seq,
+                    adpcmBase64 = b64,
+                    sampleRate = hz,
+                    sampleCount = count
+                )
+            },
+            remoteChunksFlow = repository.observeCallAudioSlots(session.callId, session.oicStationCode)
+        )
+    }
+
+    fun bindCallCameraIfReady(lifecycleOwner: LifecycleOwner) {
+        val call = activeCallSession.value ?: return
+        val me = _appUser.value ?: return
+        if (!_isCallCameraOn.value || !callMediaEngine.hasCameraPermission()) {
+            callMediaEngine.unbindCamera()
+            return
+        }
+        callMediaEngine.bindCamera(
+            lifecycleOwner = lifecycleOwner,
+            useFrontCamera = _callUseFrontCamera.value,
+            callId = call.callId,
+            isLowDataProvider = { activeCallSession.value?.lowDataMode == true },
+            isCameraOnProvider = { _isCallCameraOn.value && _activeCallId.value == call.callId },
+            onUploadFrame = { b64, w, h, seq ->
+                repository.uploadCallVideoFrame(
+                    callId = call.callId,
+                    uid = me.uid,
+                    oicStationCode = call.oicStationCode,
+                    seq = seq,
+                    jpegBase64 = b64,
+                    width = w,
+                    height = h
+                )
+            }
+        )
+    }
+
+    fun unbindCallCamera() {
+        callMediaEngine.unbindCamera()
+    }
+
+    fun toggleCallMute() {
+        val next = !_isCallMuted.value
+        _isCallMuted.value = next
+        syncOwnCallParticipantState()
+    }
+
+    fun toggleCallSpeaker() {
+        val next = !_isCallSpeakerOn.value
+        _isCallSpeakerOn.value = next
+        callMediaEngine.applySpeakerphone(next)
+    }
+
+    fun toggleCallCamera(lifecycleOwner: LifecycleOwner? = null) {
+        val next = !_isCallCameraOn.value
+        if (next && !callMediaEngine.hasCameraPermission()) return
+        _isCallCameraOn.value = next
+        if (next && lifecycleOwner != null) {
+            bindCallCameraIfReady(lifecycleOwner)
+        } else {
+            callMediaEngine.unbindCamera()
+        }
+        syncOwnCallParticipantState()
+    }
+
+    fun flipCallCamera(lifecycleOwner: LifecycleOwner) {
+        _callUseFrontCamera.value = !_callUseFrontCamera.value
+        if (_isCallCameraOn.value) {
+            bindCallCameraIfReady(lifecycleOwner)
+        }
+    }
+
+    fun toggleCallLowDataMode() {
+        val call = activeCallSession.value ?: return
+        val next = !call.lowDataMode
+        viewModelScope.launch {
+            repository.setStationCallLowDataMode(call.callId, next)
+            _userMessage.emit(
+                if (next) "ඇමතුම් අඩු ඩේටා ප්‍රකාරය (Low Data) සක්‍රියයි"
+                else "ඇමතුම් සාමාන්‍ය HD වීඩියෝ ප්‍රකාරය සක්‍රියයි"
+            )
+        }
+    }
+
+    private fun syncOwnCallParticipantState() {
+        val call = activeCallSession.value ?: return
+        val me = _appUser.value ?: return
+        viewModelScope.launch {
+            repository.joinOrUpdateCallParticipant(
+                callId = call.callId,
+                user = me,
+                state = "JOINED",
+                isMuted = _isCallMuted.value,
+                isCameraOn = _isCallCameraOn.value
+            )
+        }
+    }
+
+    fun endOrLeaveCall() {
+        val call = activeCallSession.value
+        val callId = _activeCallId.value ?: call?.callId
+        val me = _appUser.value
+        callMediaEngine.stopAll()
+        _activeCallId.value = null
+        _isCallCameraOn.value = false
+        _isCallMuted.value = false
+        if (callId.isNullOrBlank() || me == null) return
+        NotificationHelper.cancelCallNotification(getApplication(), callId)
+        viewModelScope.launch {
+            val activeCount = call?.activeMemberUids?.size ?: 0
+            if (call?.callScope == "PRIVATE" || (call?.initiatorUid == me.uid && activeCount <= 1)) {
+                repository.endStationCall(callId, call.oicStationCode)
+            } else {
+                repository.joinOrUpdateCallParticipant(
+                    callId = callId,
+                    user = me,
+                    state = "LEFT",
+                    isMuted = true,
+                    isCameraOn = false
+                )
             }
         }
     }
@@ -1590,7 +2542,8 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 targetType = targetType,
                 targetStationCode = if (targetType == "STATION" || targetType == "USER") stationCode else "",
                 targetUid = if (targetType == "USER") targetUid else "",
-                priority = priority
+                priority = priority,
+                senderPhotoBase64 = user.profilePhotoBase64
             )
             if (result.isSuccess) {
                 _userMessage.emit("දැනුම්දීම සාර්ථකව යවන ලදී!")
@@ -1658,6 +2611,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             _activeTeamDutyId.value = prefs.getString(teamDutyPrefKey(fbUser.uid), "") ?: ""
             _lastReadNotifMs.value = prefs.getLong(lastReadNotifPrefKey(fbUser.uid), 0L)
             _lastReadChatMs.value = prefs.getLong(lastReadChatPrefKey(fbUser.uid), 0L)
+            _lastReadBulletinMs.value = prefs.getLong(lastReadBulletinPrefKey(fbUser.uid), 0L)
             _isAdminPasscodeUnlockedToday.value =
                 prefs.getString(adminUnlockedPrefKey(fbUser.uid), "") == DateTimeUtils.getTodayKey()
             fetchAppUser(fbUser.uid)
@@ -1682,9 +2636,21 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             _activeTeamDutyId.value = ""
             _lastReadNotifMs.value = 0L
             _lastReadChatMs.value = 0L
+            _lastReadBulletinMs.value = 0L
             _readChatMessageKeys.value = emptySet()
             _isChatDialogOpen.value = false
+            _isBulletinDialogOpen.value = false
+            _pendingOpenBulletinBoard.value = false
+            _activePrivatePeer.value = null
+            _activeCallId.value = null
+            _declinedCallIds.value = emptySet()
+            callMediaEngine.stopAll()
             baselineChatUid = null
+            baselinePrivateUid = null
+            baselineBulletinUid = null
+            notifiedPrivateThreadWatermarks.clear()
+            notifiedCallIds.clear()
+            notifiedBulletinIds.clear()
             playedChatMessageIds.clear()
             pendingJumpTimeMs = 0L
             lastBreadcrumbTimeMs = 0L
@@ -1710,25 +2676,126 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     list.forEach { msg -> playedChatMessageIds.add(msg.uniqueKey()) }
                     return@collect
                 }
-                if (_isChatDialogOpen.value) {
+                val viewingGroupChat = _isAppInForeground.value && _isChatDialogOpen.value && _activePrivatePeer.value == null
+                if (viewingGroupChat) {
                     list.forEach { msg -> playedChatMessageIds.add(msg.uniqueKey()) }
                     markChatAsRead()
                     return@collect
                 }
                 val lastRead = _lastReadChatMs.value
-                var hasNewIncoming = false
+                val newestIncoming = mutableListOf<StationChatMessage>()
                 list.forEach { msg ->
                     val key = msg.uniqueKey()
                     if (key !in playedChatMessageIds) {
                         playedChatMessageIds.add(key)
                         val ts = msg.effectiveTimestampMs()
                         if (msg.senderUid != user.uid && ts > lastRead) {
-                            hasNewIncoming = true
+                            newestIncoming.add(msg)
                         }
                     }
                 }
-                if (hasNewIncoming) {
+                if (newestIncoming.isNotEmpty()) {
                     ChatSoundHelper.playNewMessageSound(getApplication())
+                    val latest = newestIncoming.last()
+                    val photoB64 = latest.senderPhotoBase64.ifBlank {
+                        stationAllUsers.value.firstOrNull { it.uid == latest.senderUid }?.profilePhotoBase64.orEmpty()
+                    }
+                    val previewBody = latest.message.ifBlank {
+                        when (latest.messageType) {
+                            "AUDIO" -> "🎤 හඬ පණිවිඩයක් එවා ඇත"
+                            "IMAGE" -> "🖼 ඡායාරූපයක් එවා ඇත"
+                            "PDF" -> "📄 PDF ගොනුවක් එවා ඇත"
+                            else -> "📎 ගොනුවක්: ${latest.attachmentName}"
+                        }
+                    }
+                    NotificationHelper.showChatSystemNotification(
+                        context = getApplication(),
+                        threadId = "group_${user.oicStationCode.orEmpty()}",
+                        isPrivate = false,
+                        senderName = latest.senderName.ifBlank { latest.senderRole },
+                        body = previewBody,
+                        senderPhotoBase64 = photoB64
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            privateThreads.collect { threads ->
+                val user = _appUser.value ?: return@collect
+                if (baselinePrivateUid != user.uid) {
+                    baselinePrivateUid = user.uid
+                    threads.forEach { t ->
+                        val tid = t.threadId.ifBlank { t.id }
+                        if (tid.isNotBlank()) notifiedPrivateThreadWatermarks[tid] = t.lastMessageAtMs
+                    }
+                    return@collect
+                }
+                threads.forEach { t ->
+                    val tid = t.threadId.ifBlank { t.id }
+                    if (tid.isBlank() || t.lastSenderUid == user.uid || t.lastMessageAtMs <= 0L) return@forEach
+                    val prevNotified = notifiedPrivateThreadWatermarks[tid] ?: 0L
+                    val lastRead = prefs.getLong(lastReadPrivatePrefKey(user.uid, tid), 0L)
+                    if (t.lastMessageAtMs > prevNotified && t.lastMessageAtMs > lastRead) {
+                        notifiedPrivateThreadWatermarks[tid] = t.lastMessageAtMs
+                        val peerUid = t.participants.firstOrNull { it != user.uid } ?: t.lastSenderUid
+                        val viewingThisPrivate = _isAppInForeground.value &&
+                            _isChatDialogOpen.value &&
+                            _activePrivatePeer.value?.uid == peerUid
+                        if (viewingThisPrivate) {
+                            markPrivateThreadRead(tid, t.lastMessageAtMs)
+                        } else {
+                            ChatSoundHelper.playNewMessageSound(getApplication())
+                            val peerPhoto = stationAllUsers.value.firstOrNull { it.uid == peerUid }?.profilePhotoBase64.orEmpty()
+                            NotificationHelper.showChatSystemNotification(
+                                context = getApplication(),
+                                threadId = tid,
+                                isPrivate = true,
+                                senderName = t.lastSenderName.ifBlank { "නිලධාරී" },
+                                body = t.lastMessage.ifBlank { "නව පෞද්ගලික පණිවිඩයක්" },
+                                senderPhotoBase64 = peerPhoto
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            activePrivateMessages.collect { msgs ->
+                val tid = activePrivateThreadId.value ?: return@collect
+                if (_isAppInForeground.value && _isChatDialogOpen.value && _activePrivatePeer.value != null && msgs.isNotEmpty()) {
+                    val maxTs = msgs.maxOfOrNull { it.effectiveTimestampMs() } ?: System.currentTimeMillis()
+                    markPrivateThreadRead(tid, maxTs)
+                }
+            }
+        }
+        viewModelScope.launch {
+            incomingRingingCall.collect { ringing ->
+                val user = _appUser.value
+                if (ringing != null && user != null && ringing.callId.isNotBlank()) {
+                    if (ringing.callId !in notifiedCallIds) {
+                        notifiedCallIds.add(ringing.callId)
+                        val callerPhoto = ringing.initiatorPhotoBase64.ifBlank {
+                            stationAllUsers.value.firstOrNull { it.uid == ringing.initiatorUid }?.profilePhotoBase64.orEmpty()
+                        }
+                        NotificationHelper.showIncomingCallNotification(
+                            context = getApplication(),
+                            callId = ringing.callId,
+                            callerName = ringing.initiatorName,
+                            callType = ringing.callType,
+                            isGroupCall = ringing.callScope == "GROUP",
+                            callerPhotoBase64 = callerPhoto
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            activeCallSession.collect { call ->
+                if (_activeCallId.value != null && (call == null || call.status == "ENDED")) {
+                    callMediaEngine.stopAll()
+                    _activeCallId.value = null
+                    _isCallCameraOn.value = false
+                    _isCallMuted.value = false
                 }
             }
         }
@@ -1749,12 +2816,16 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                         alertedNotificationIds.add(notif.id)
                         val ts = notif.createdAt?.toDate()?.time ?: notif.createdAtMs
                         if (ts > lastRead) {
+                            val senderPhoto = notif.senderPhotoBase64.ifBlank {
+                                stationAllUsers.value.firstOrNull { it.uid == notif.senderUid }?.profilePhotoBase64.orEmpty()
+                            }
                             NotificationHelper.showSystemNotification(
                                 context = getApplication(),
                                 title = notif.title,
                                 body = "${notif.senderName}: ${notif.message}",
                                 notificationId = notif.id.hashCode(),
-                                isUrgent = notif.priority == "URGENT"
+                                isUrgent = notif.priority == "URGENT",
+                                senderPhotoBase64 = senderPhoto
                             )
                         }
                     }
@@ -1791,6 +2862,9 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                             if (alert.senderUid != user.uid && (now - ts) <= 180_000L) {
                                 alertedEmergencyIds.add(alert.id)
                                 _activeEmergencyPopup.value = alert
+                                val photoB64 = alert.senderPhotoBase64.ifBlank {
+                                    stationAllUsers.value.firstOrNull { it.uid == alert.senderUid }?.profilePhotoBase64.orEmpty()
+                                }
                                 NotificationHelper.showEmergencyNotification(
                                     context = getApplication(),
                                     alertId = alert.id,
@@ -1798,7 +2872,8 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                                     message = alert.message,
                                     lat = alert.lat,
                                     lng = alert.lng,
-                                    phone = alert.senderPhone
+                                    phone = alert.senderPhone,
+                                    senderPhotoBase64 = photoB64
                                 )
                             } else {
                                 alertedEmergencyIds.add(alert.id)
@@ -1814,6 +2889,9 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     ) {
                         alertedEmergencyIds.add(alert.id)
                         _activeEmergencyPopup.value = alert
+                        val photoB64 = alert.senderPhotoBase64.ifBlank {
+                            stationAllUsers.value.firstOrNull { it.uid == alert.senderUid }?.profilePhotoBase64.orEmpty()
+                        }
                         NotificationHelper.showEmergencyNotification(
                             context = getApplication(),
                             alertId = alert.id,
@@ -1821,7 +2899,46 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                             message = alert.message,
                             lat = alert.lat,
                             lng = alert.lng,
-                            phone = alert.senderPhone
+                            phone = alert.senderPhone,
+                            senderPhotoBase64 = photoB64
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            stationBulletins.collect { bulletins ->
+                val user = _appUser.value ?: return@collect
+                if (baselineBulletinUid != user.uid) {
+                    baselineBulletinUid = user.uid
+                    bulletins.forEach { if (it.id.isNotBlank()) notifiedBulletinIds.add(it.id) }
+                    return@collect
+                }
+                val viewingBoard = _isAppInForeground.value && _isBulletinDialogOpen.value
+                if (viewingBoard) {
+                    bulletins.forEach { if (it.id.isNotBlank()) notifiedBulletinIds.add(it.id) }
+                    markBulletinsAsRead()
+                    return@collect
+                }
+                val lastRead = _lastReadBulletinMs.value
+                bulletins.forEach { item ->
+                    if (item.id.isNotBlank() &&
+                        item.id !in notifiedBulletinIds &&
+                        item.senderUid != user.uid &&
+                        item.effectiveTimestampMs() > lastRead
+                    ) {
+                        notifiedBulletinIds.add(item.id)
+                        val senderPhoto = item.senderPhotoBase64.ifBlank {
+                            stationAllUsers.value.firstOrNull { it.uid == item.senderUid }?.profilePhotoBase64.orEmpty()
+                        }
+                        NotificationHelper.showBulletinNotification(
+                            context = getApplication(),
+                            bulletinId = item.id,
+                            categoryLabel = item.formatCategorySinhala(),
+                            title = item.title,
+                            senderName = item.senderName.ifBlank { item.senderRole },
+                            isUrgent = item.isUrgent() || item.isWarrant(),
+                            senderPhotoBase64 = senderPhoto
                         )
                     }
                 }
@@ -1867,6 +2984,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
     override fun onCleared() {
         stopRealtimeLocationUpdates()
         oicAudioPlaybackJob?.cancel()
+        callMediaEngine.stopAll()
         super.onCleared()
         auth.removeAuthStateListener(authStateListener)
         fetchUserJob?.cancel()
@@ -2212,12 +3330,23 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     private fun startRealtimeLocationUpdates() {
         if (!hasLocationPermission()) return
+        val user = _appUser.value
+        val bgRunning = user?.role == "OFFICER" && user.isOnDuty && BackgroundLocationService.isRunning.value
+        // Avoid duplicate high-power Fused + GPS listeners when BackgroundLocationService handles patrol tracking and map is hidden
+        if (bgRunning && !_isMapUiVisible.value) {
+            stopRealtimeLocationUpdates()
+            return
+        }
 
         if (activeLocationCallback == null) {
-            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3500L)
-                .setMinUpdateIntervalMillis(2000L)
-                .setMinUpdateDistanceMeters(4.0f)
-                .setWaitForAccurateLocation(true)
+            val mapActive = _isMapUiVisible.value
+            val priority = if (mapActive) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY
+            val intervalMs = if (mapActive) 5_000L else 15_000L
+            val minDistMeters = if (mapActive) 5.0f else 15.0f
+            val request = LocationRequest.Builder(priority, intervalMs)
+                .setMinUpdateIntervalMillis(if (mapActive) 3_000L else 10_000L)
+                .setMinUpdateDistanceMeters(minDistMeters)
+                .setWaitForAccurateLocation(mapActive)
                 .build()
 
             val callback = object : LocationCallback() {
@@ -2228,6 +3357,15 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                         ?: result.lastLocation
                         ?: return
                     processIncomingLocation(best, overrideIsOnDuty = null, persistToFirestore = true)
+                    // Auto-stop secondary hardware GPS_PROVIDER listener once Fused delivers clean fix
+                    if (activePlatformLocationListener != null && best.accuracy <= 35f && !_isMapUiVisible.value) {
+                        try {
+                            val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+                            activePlatformLocationListener?.let { lm?.removeUpdates(it) }
+                            activePlatformLocationListener = null
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
             }
 
@@ -2241,8 +3379,9 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             }
         }
 
-        // Parallel hardware GPS_PROVIDER listener for true satellite lock
-        if (activePlatformLocationListener == null) {
+        // Only open hardware GPS_PROVIDER when map UI is open OR Fused location is stale (>35s)
+        val fusedStale = (System.currentTimeMillis() - lastLocationFixTimeMs) > 35_000L
+        if (activePlatformLocationListener == null && (_isMapUiVisible.value || fusedStale)) {
             val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
                 getApplication(),
                 android.Manifest.permission.ACCESS_FINE_LOCATION
@@ -2256,8 +3395,8 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     try {
                         lm.requestLocationUpdates(
                             android.location.LocationManager.GPS_PROVIDER,
-                            3500L,
-                            4.0f,
+                            7_500L,
+                            8.0f,
                             listener,
                             Looper.getMainLooper()
                         )
@@ -2275,7 +3414,6 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             try {
                 fusedLocationClient.removeLocationUpdates(cb)
             } catch (_: Exception) {
-                // ignore
             }
         }
         activeLocationCallback = null
@@ -2285,7 +3423,6 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
                 lm?.removeUpdates(listener)
             } catch (_: Exception) {
-                // ignore
             }
         }
         activePlatformLocationListener = null
@@ -2363,6 +3500,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     senderRole = user.role,
                     senderPhone = user.phoneNumber,
                     oicStationCode = user.oicStationCode ?: "",
+                    senderPhotoBase64 = user.profilePhotoBase64,
                     message = message.trim(),
                     lat = lat,
                     lng = lng,
@@ -2507,13 +3645,23 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             locationJob = viewModelScope.launch(Dispatchers.IO) {
                 refreshCurrentLocation()
                 while (isActive && _appUser.value?.status == "APPROVED") {
-                    delay(12_000L) // Backup heartbeat every 12s alongside real-time 2.5s LocationCallback
+                    val waitMs = when {
+                        _isMapUiVisible.value -> 15_000L
+                        BackgroundLocationService.isRunning.value -> 60_000L
+                        else -> 45_000L
+                    }
+                    delay(waitMs)
+                    val curUser = _appUser.value ?: continue
+                    val bgHandlesIt = curUser.role == "OFFICER" && curUser.isOnDuty && BackgroundLocationService.isRunning.value
+                    if (bgHandlesIt && !_isMapUiVisible.value) {
+                        continue
+                    }
                     if (hasLocationPermission() && activeLocationCallback == null) {
                         withContext(Dispatchers.Main) {
                             startRealtimeLocationUpdates()
                         }
                     }
-                    if ((System.currentTimeMillis() - lastLocationFixTimeMs) >= 12_000L) {
+                    if ((System.currentTimeMillis() - lastLocationFixTimeMs) >= waitMs) {
                         refreshCurrentLocation()
                     }
                 }
@@ -2535,8 +3683,10 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             cacheAppUser(user)
             BackgroundLocationService.startIfAllowed(getApplication(), user)
         }
-        startRealtimeLocationUpdates()
-        refreshCurrentLocation(showFeedback = false)
+        if (_isMapUiVisible.value || !BackgroundLocationService.isRunning.value) {
+            startRealtimeLocationUpdates()
+            refreshCurrentLocation(showFeedback = false)
+        }
     }
 
     private fun isValidPhoneNumber(phone: String): Boolean {
@@ -3165,9 +4315,17 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         _dutyFilter.value = DutyFilter.ALL
         _selectedVehicleFilter.value = "ALL"
         _selectedMessDate.value = DateTimeUtils.getTodayKey()
+        _isChatDialogOpen.value = false
+        _activePrivatePeer.value = null
+        _activeCallId.value = null
+        _declinedCallIds.value = emptySet()
+        callMediaEngine.stopAll()
         baselineEmergencyUid = null
         baselineNotifUid = null
         baselineChatUid = null
+        baselinePrivateUid = null
+        notifiedPrivateThreadWatermarks.clear()
+        notifiedCallIds.clear()
         alertedEmergencyIds.clear()
         alertedNotificationIds.clear()
         playedChatMessageIds.clear()
@@ -3254,38 +4412,95 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         records.firstOrNull { it.type == "ON_DUTY" || it.type == "OFF_DUTY" }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val todayDutyMinutes: StateFlow<Long> = allDutyRecords.map { records ->
-        calculateDutyMinutesForDate(records, DateTimeUtils.getTodayKey())
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+    private val realTimeClockFlow: StateFlow<Long> = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(1_000L)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), System.currentTimeMillis())
+
+    val realTimeTickMs: StateFlow<Long> = realTimeClockFlow
+
+    val dutyHoursSnapshot: StateFlow<DutyHoursSnapshot> = combine(
+        allDutyRecords,
+        appUser,
+        realTimeClockFlow
+    ) { records, user, nowMs ->
+        val officialOnDuty = if (user != null && user.uid == activeOfficerUid.value) user.isOnDuty else null
+        DutyHoursCalculator.computeSnapshot(
+            allRecords = records,
+            nowMs = nowMs,
+            isOfficiallyOnDuty = officialOnDuty
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), DutyHoursSnapshot())
+
+    val todayDutyMinutes: StateFlow<Long> = dutyHoursSnapshot.map { snap ->
+        snap.todayMinutes
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0L)
 
     val todayDutyHoursFormatted: StateFlow<String> = todayDutyMinutes.map { mins ->
-        formatHoursMinutesSinhala(mins)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "0 පැය 0 මිනි")
+        DutyHoursCalculator.formatHoursMinutesSinhala(mins)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), "0m (0 මිනි)")
 
-    val monthlyDutyHoursFormatted: StateFlow<String> = allDutyRecords.map { records ->
-        val monthKey = DateTimeUtils.getCurrentMonthKey()
-        val monthRecords = records.filter {
-            val dateKey = DateTimeUtils.formatDate(it.timestamp)
-            dateKey.startsWith(monthKey)
-        }
-        val recordsByDay = monthRecords.groupBy { DateTimeUtils.formatDate(it.timestamp) }
-        var totalMins = 0L
-        for ((dayKey, dayRecs) in recordsByDay) {
-            totalMins += calculateDutyMinutesForDate(dayRecs, dayKey)
-        }
-        formatHoursMinutesSinhala(totalMins)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "0 පැය 0 මිනි")
+    val monthlyDutyHoursFormatted: StateFlow<String> = dutyHoursSnapshot.map { snap ->
+        DutyHoursCalculator.formatHoursMinutesSinhala(snap.monthMinutes)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), "0m (0 මිනි)")
 
-    // --- Daily Duty Summaries (Grouped by Date) ---
-    val dailyDutySummaries: StateFlow<List<DailyDutySummary>> = allDutyRecords.map { records ->
-        val grouped = records.groupBy { DateTimeUtils.formatDate(it.timestamp) }
+    val liveShiftTimerFormatted: StateFlow<String> = dutyHoursSnapshot.map { snap ->
+        if (snap.isOngoing) DutyHoursCalculator.formatLiveStopwatchHms(snap.currentShiftElapsedMillis) else ""
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), "")
+
+    fun computeOfficerDutySnapshot(
+        officerRecords: List<DutyRecord>,
+        isOfficiallyOnDuty: Boolean?,
+        nowMs: Long = realTimeClockFlow.value
+    ): DutyHoursSnapshot = DutyHoursCalculator.computeSnapshot(
+        allRecords = officerRecords,
+        nowMs = nowMs,
+        isOfficiallyOnDuty = isOfficiallyOnDuty
+    )
+
+    fun formatDutyMinutesForDate(
+        allRecords: List<DutyRecord>,
+        dateKey: String,
+        isOfficiallyOnDuty: Boolean? = null,
+        nowMs: Long = realTimeClockFlow.value
+    ): String {
+        val mins = DutyHoursCalculator.computeDutyMinutesForDateKey(
+            allRecords = allRecords,
+            dateKey = dateKey,
+            nowMs = nowMs,
+            isOfficiallyOnDuty = isOfficiallyOnDuty
+        )
+        return DutyHoursCalculator.formatHoursMinutesSinhala(mins)
+    }
+
+    // --- Daily Duty Summaries (Grouped by Date, real-time cross-midnight calculation) ---
+    val dailyDutySummaries: StateFlow<List<DailyDutySummary>> = combine(
+        allDutyRecords,
+        appUser,
+        realTimeClockFlow.map { it / 15_000L }
+    ) { records, user, _ ->
+        val nowMs = System.currentTimeMillis()
+        val officialOnDuty = if (user != null && user.uid == activeOfficerUid.value) user.isOnDuty else null
+        val snapshot = DutyHoursCalculator.computeSnapshot(records, nowMs, officialOnDuty)
+        val grouped = records.groupBy { DateTimeUtils.formatDate(it.timestamp) }.toMutableMap()
+        val todayKey = DateTimeUtils.getTodayKey()
+        if (snapshot.isOngoing && !grouped.containsKey(todayKey)) {
+            grouped[todayKey] = emptyList()
+        }
         grouped.map { (dateKey, dayRecords) ->
             val onDuty = dayRecords.firstOrNull { it.type == "ON_DUTY" }
             val offDuty = dayRecords.firstOrNull { it.type == "OFF_DUTY" }
             val extraDuties = dayRecords.filter { it.type == "EXTRA_DUTY" }
-            val mins = calculateDutyMinutesForDate(dayRecords, dateKey)
+            val mins = DutyHoursCalculator.computeDutyMinutesForDateKey(
+                allRecords = records,
+                dateKey = dateKey,
+                nowMs = nowMs,
+                isOfficiallyOnDuty = officialOnDuty
+            )
             val photosCount = dayRecords.count { !it.photoPath.isNullOrBlank() } + dayRecords.count { !it.scenePhotoPath.isNullOrBlank() }
-            val isOngoing = onDuty != null && offDuty == null && dateKey == DateTimeUtils.getTodayKey()
+            val isOngoing = dateKey == todayKey && snapshot.isOngoing
             DailyDutySummary(
                 dateKey = dateKey,
                 formattedDate = DateTimeUtils.formatSinhalaDisplayDate(dateKey),
@@ -3294,12 +4509,12 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 extraDutyRecords = extraDuties,
                 allRecords = dayRecords,
                 totalDutyMinutes = mins,
-                totalHoursFormatted = formatHoursMinutesSinhala(mins),
+                totalHoursFormatted = DutyHoursCalculator.formatHoursMinutesSinhala(mins),
                 isOngoing = isOngoing,
                 totalPhotosCount = photosCount
             )
         }.sortedByDescending { it.dateKey }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
     // --- Mess Rates State ---
     private val _breakfastDefaultPrice = MutableStateFlow(150.0)
@@ -3466,6 +4681,37 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
     val distinctVehicles: StateFlow<List<String>> = activeOfficerUid
         .flatMapLatest { uid -> repository.getDistinctVehicles(uid) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val stationVehicles: StateFlow<List<String>> = _appUser.flatMapLatest { user ->
+        val station = user?.oicStationCode
+        if (user != null && user.uid.isNotBlank() && !station.isNullOrBlank()) {
+            repository.observeStationVehicles(station)
+        } else {
+            flow { emit(emptyList<String>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun addStationVehicle(vehicleNo: String) {
+        val user = _appUser.value ?: return
+        val station = user.oicStationCode ?: return
+        if (vehicleNo.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentList = stationVehicles.value
+            val updated = (currentList + vehicleNo.trim().uppercase()).distinct().sorted()
+            repository.saveStationVehicles(station, updated)
+        }
+    }
+
+    fun removeStationVehicle(vehicleNo: String) {
+        val user = _appUser.value ?: return
+        val station = user.oicStationCode ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentList = stationVehicles.value
+            val updated = currentList.filter { !it.equals(vehicleNo, ignoreCase = true) }
+            repository.saveStationVehicles(station, updated)
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val allRunningChartRecords: StateFlow<List<RunningChartRecord>> = activeOfficerUid
@@ -3880,43 +5126,8 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         }
     }
 
-    private fun calculateDutyMinutesForDate(dayRecords: List<DutyRecord>, targetDateKey: String): Long {
-        if (dayRecords.isEmpty()) return 0L
-        var explicitSum = 0L
-        for (r in dayRecords) {
-            if (r.dutyDurationMinutes > 0) {
-                explicitSum += r.dutyDurationMinutes
-            }
-        }
-        if (explicitSum > 0) return explicitSum
-
-        val sorted = dayRecords.sortedBy { it.timestamp }
-        var totalMillis = 0L
-        var lastOnDuty: Long? = null
-        for (r in sorted) {
-            if (r.type == "ON_DUTY") {
-                lastOnDuty = r.timestamp
-            } else if (r.type == "OFF_DUTY" && lastOnDuty != null) {
-                val diff = r.timestamp - lastOnDuty
-                if (diff > 0) totalMillis += diff
-                lastOnDuty = null
-            }
-        }
-        if (lastOnDuty != null && targetDateKey == DateTimeUtils.getTodayKey()) {
-            val ongoing = System.currentTimeMillis() - lastOnDuty
-            if (ongoing in 1..86400000) totalMillis += ongoing
-        }
-        return totalMillis / (1000 * 60)
-    }
-
     private fun formatHoursMinutesSinhala(totalMinutes: Long): String {
-        val hours = totalMinutes / 60
-        val mins = totalMinutes % 60
-        return if (hours > 0) {
-            "${hours}h ${mins}m (${hours} පැය ${mins} මිනි)"
-        } else {
-            "${mins}m (${mins} මිනි)"
-        }
+        return DutyHoursCalculator.formatHoursMinutesSinhala(totalMinutes)
     }
 
     fun deleteDutyRecord(record: DutyRecord) {

@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +91,7 @@ fun DutyScreen(
     val dutyFilter by viewModel.dutyFilter.collectAsStateWithLifecycle()
     val todayDutyHours by viewModel.todayDutyHoursFormatted.collectAsStateWithLifecycle()
     val monthlyDutyHours by viewModel.monthlyDutyHoursFormatted.collectAsStateWithLifecycle()
+    val liveShiftTimer by viewModel.liveShiftTimerFormatted.collectAsStateWithLifecycle()
     val dailyDutySummaries by viewModel.dailyDutySummaries.collectAsStateWithLifecycle()
 
     var recordToDelete by remember { mutableStateOf<DutyRecord?>(null) }
@@ -177,6 +179,22 @@ fun DutyScreen(
                     }
 
                     Column(horizontalAlignment = Alignment.End) {
+                        if (liveShiftTimer.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = DutyActiveGreen.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "🔴 $liveShiftTimer",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = PoliceThemeColors.greenText,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                        }
                         Text(
                             text = "මෙම මස එකතුව",
                             fontSize = 11.sp,

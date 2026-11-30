@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,11 +14,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOn
@@ -53,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -88,6 +95,7 @@ import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceSlate
 import com.example.ui.theme.PoliceThemeColors
 import com.example.util.DateTimeUtils
+import com.example.util.PhoneActionButtons
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,6 +125,14 @@ fun ProfileScreen(
     var isStealthOptionsOpen by remember { mutableStateOf(false) }
     var stealthTapCount by remember { mutableIntStateOf(0) }
     var lastStealthTapMs by remember { mutableLongStateOf(0L) }
+
+    val profilePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.updateOwnProfilePhoto(photoUri = uri, context = context)
+        }
+    }
 
     fun registerSecretTap() {
         val now = System.currentTimeMillis()
@@ -190,6 +206,15 @@ fun ProfileScreen(
             badgeNumber = badgeNumber,
             station = station,
             phoneNumber = phoneNumber,
+            photoBase64 = appUser?.profilePhotoBase64,
+            onPickPhoto = {
+                profilePhotoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onRemovePhoto = if (!appUser?.profilePhotoBase64.isNullOrBlank()) {
+                { viewModel.updateOwnProfilePhoto(photoUri = null, context = context) }
+            } else null,
             onSecretTitleTap = { registerSecretTap() }
         )
 
@@ -370,14 +395,16 @@ fun ProfileScreen(
                             address = address
                         )
                     },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("save_profile_button"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Default.Done, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("තොරතුරු සුරකින්න (Save Profile)", fontWeight = FontWeight.Bold)
+                    Text("තොරතුරු සුරකින්න (Save Profile)", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -486,12 +513,15 @@ fun ProfileScreen(
 
                 OutlinedButton(
                     onClick = { isTransferDialogOpen = true },
-                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("නව OIC වෙත මාරු වන්න (Transfer to New OIC)")
+                    Text("නව OIC වෙත මාරු වන්න (Transfer to New OIC)", textAlign = TextAlign.Center)
                 }
             }
         }
@@ -652,28 +682,32 @@ fun ProfileScreen(
                 clipboard.setPrimaryClip(ClipData.newPlainText("Police Report", text))
                 Toast.makeText(context, "වාර්තාව කොපි කරගන්නා ලදී (Copied to clipboard)", Toast.LENGTH_SHORT).show()
             },
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("copy_report_btn"),
             shape = RoundedCornerShape(12.dp)
         ) {
             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("සාරාංශ වාර්තාව කොපි කරන්න (Copy Summary)")
+            Text("සාරාංශ වාර්තාව කොපි කරන්න (Copy Summary)", textAlign = TextAlign.Center)
         }
 
         // 5. Explicit Sign Out Button (session stays saved until tapped)
         OutlinedButton(
             onClick = { isLogoutConfirmOpen = true },
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("sign_out_btn"),
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
         ) {
             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("ගිණුමෙන් ඉවත් වන්න (Sign Out)")
+            Text("ගිණුමෙන් ඉවත් වන්න (Sign Out)", textAlign = TextAlign.Center)
         }
 
         if (isLogoutConfirmOpen) {
@@ -750,6 +784,9 @@ fun PoliceIdBadgeCard(
     badgeNumber: String,
     station: String,
     phoneNumber: String = "",
+    photoBase64: String? = null,
+    onPickPhoto: () -> Unit = {},
+    onRemovePhoto: (() -> Unit)? = null,
     onSecretTitleTap: () -> Unit = {}
 ) {
     Card(
@@ -834,58 +871,116 @@ fun PoliceIdBadgeCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
-                // Officer Name
-                Text(
-                    text = name.ifBlank { "නිලධාරියාගේ නම (Officer Name)" },
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        UserAvatar(
+                            photoBase64 = photoBase64,
+                            displayName = name.ifBlank { "Officer" },
+                            size = 72.dp,
+                            borderColor = BadgeGoldBright,
+                            showEditBadge = true,
+                            onClick = onPickPhoto,
+                            modifier = Modifier.testTag("profile_photo_avatar_btn")
+                        )
+                        if (onRemovePhoto != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Surface(
+                                onClick = onRemovePhoto,
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.testTag("profile_photo_remove_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "ඡායාරූපය ඉවත් කරන්න",
+                                        tint = Color(0xFFFCA5A5),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "ඉවත්",
+                                        color = Color(0xFFFCA5A5),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.width(14.dp))
 
-                // Rank
-                Text(
-                    text = rank,
-                    color = BadgeGoldBright,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = name.ifBlank { "නිලධාරියාගේ නම (Officer Name)" },
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
 
-                // Station & Phone
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = station.ifBlank { "පොලිස් ස්ථානය (Police Station)" },
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 13.sp
-                    )
+                        Text(
+                            text = rank,
+                            color = BadgeGoldBright,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = station.ifBlank { "පොලිස් ස්ථානය (Police Station)" },
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
                 }
 
                 if (phoneNumber.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Phone,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.7f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = phoneNumber,
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 12.sp
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Phone,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = phoneNumber,
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        PhoneActionButtons(
+                            phoneNumber = phoneNumber,
+                            compact = true,
+                            testTagPrefix = "profile_id_phone"
                         )
                     }
                 }

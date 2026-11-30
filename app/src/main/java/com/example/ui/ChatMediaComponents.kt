@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -661,11 +662,18 @@ fun InAppFileViewerDialog(
                                     onClick = { openFileWithSystemChooser(context, file, mimeType) },
                                     colors = ButtonDefaults.buttonColors(containerColor = PoliceNavyPrimary),
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(0.8f).height(48.dp)
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.88f)
+                                        .heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("ගොනුව විවෘත කරන්න (Open File)", fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "ගොනුව විවෘත කරන්න (Open File)",
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
                         }

@@ -69,6 +69,7 @@ object ChatAttachmentUtils {
     }
 
     fun formatRemainingRetention(expiresAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (expiresAtMs == Long.MAX_VALUE) return "ස්ථිර ස්ථානීය ලේඛනය (Station Board)"
         if (expiresAtMs <= 0L) return "පැය 48කින් ස්වයංක්‍රීයව ඉවත් වේ"
         val remMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
         val totalHours = remMs / (60L * 60L * 1000L)

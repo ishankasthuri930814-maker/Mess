@@ -39,23 +39,82 @@ class PoliceFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        val title = message.notification?.title
-            ?: message.data["title"]
-            ?: "All In One Police"
-        val body = message.notification?.body
-            ?: message.data["body"]
-            ?: message.data["message"]
-            ?: ""
-        if (body.isBlank()) return
+        val data = message.data
+        val notif = message.notification
 
-        val isUrgent = message.data["priority"]?.equals("URGENT", ignoreCase = true) == true
-        val notifId = (message.messageId?.hashCode() ?: System.currentTimeMillis().toInt())
-        NotificationHelper.showSystemNotification(
-            context = applicationContext,
-            title = title,
-            body = body,
-            notificationId = notifId,
-            isUrgent = isUrgent
-        )
+        val type = (data["type"] ?: data["category"] ?: "NOTICE").uppercase()
+        val title = notif?.title ?: data["title"] ?: "All In One Police"
+        val body = notif?.body ?: data["body"] ?: data["message"] ?: ""
+        if (body.isBlank() && title.isBlank()) return
+
+        val senderName = data["senderName"] ?: data["sender"] ?: "පොලිස් නිලධාරී"
+        val senderPhoto = data["senderPhotoBase64"] ?: ""
+        val threadId = data["threadId"] ?: data["chatThreadId"] ?: ""
+        val isPrivate = data["isPrivate"]?.toBooleanStrictOrNull() ?: (data["chatType"]?.equals("PRIVATE", ignoreCase = true) == true)
+        val isUrgent = data["priority"]?.equals("URGENT", ignoreCase = true) == true || data["urgent"] == "true"
+
+        when (type) {
+            "CHAT", "MESSAGE" -> {
+                NotificationHelper.showChatSystemNotification(
+                    context = applicationContext,
+                    threadId = threadId,
+                    isPrivate = isPrivate,
+                    senderName = senderName,
+                    body = body.ifBlank { "නව පණිවිඩයක් ලැබී ඇත" },
+                    senderPhotoBase64 = senderPhoto
+                )
+            }
+            "CALL" -> {
+                val callId = data["callId"] ?: message.messageId ?: System.currentTimeMillis().toString()
+                val callType = data["callType"] ?: "AUDIO"
+                val isGroup = data["isGroup"]?.toBooleanStrictOrNull() ?: false
+                NotificationHelper.showIncomingCallNotification(
+                    context = applicationContext,
+                    callId = callId,
+                    callerName = senderName,
+                    callType = callType,
+                    isGroupCall = isGroup,
+                    callerPhotoBase64 = senderPhoto
+                )
+            }
+            "EMERGENCY", "SOS" -> {
+                val lat = data["lat"]?.toDoubleOrNull() ?: 0.0
+                val lng = data["lng"]?.toDoubleOrNull() ?: 0.0
+                val phone = data["senderPhone"] ?: ""
+                NotificationHelper.showEmergencyNotification(
+                    context = applicationContext,
+                    alertId = data["alertId"] ?: message.messageId ?: System.currentTimeMillis().toString(),
+                    senderName = senderName,
+                    message = body.ifBlank { "හදිසි ආධාර අවශ්‍යයි!" },
+                    lat = lat,
+                    lng = lng,
+                    phone = phone,
+                    senderPhotoBase64 = senderPhoto
+                )
+            }
+            "LIVE_MONITOR_REQ" -> {
+                val sessionId = data["sessionId"] ?: ""
+                val oicName = data["oicName"] ?: senderName
+                val reqCam = data["requestedCamera"]?.toBooleanStrictOrNull() ?: true
+                val reqMic = data["requestedAudio"]?.toBooleanStrictOrNull() ?: true
+                NotificationHelper.showLiveMonitorRequestNotification(
+                    context = applicationContext,
+                    sessionId = sessionId,
+                    oicName = oicName,
+                    requestedCamera = reqCam,
+                    requestedAudio = reqMic
+                )
+            }
+            else -> {
+                NotificationHelper.showSystemNotification(
+                    context = applicationContext,
+                    title = title,
+                    body = body,
+                    notificationId = (message.messageId?.hashCode() ?: System.currentTimeMillis().toInt()),
+                    isUrgent = isUrgent,
+                    senderPhotoBase64 = senderPhoto
+                )
+            }
+        }
     }
 }

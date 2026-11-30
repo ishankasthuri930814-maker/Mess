@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -73,6 +75,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -233,9 +236,9 @@ fun MealEntryDialog(
                             enabled = !isSaving,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .height(38.dp)
+                                .heightIn(min = 40.dp)
                                 .testTag("top_submit_meal_btn")
                         ) {
                             if (isSaving) {
@@ -243,7 +246,7 @@ fun MealEntryDialog(
                             } else {
                                 Icon(Icons.Default.Done, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("සුරකින්න", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("සුරකින්න", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -442,13 +445,15 @@ fun MealEntryDialog(
                     ) {
                         OutlinedButton(
                             onClick = { launchCamera() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 46.dp)
                                 .testTag("meal_camera_button")
                         ) {
                             Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("කැමරාව (Camera)", fontSize = 12.sp)
+                            Text("කැමරාව (Camera)", fontSize = 12.sp, textAlign = TextAlign.Center)
                         }
 
                         OutlinedButton(
@@ -457,13 +462,15 @@ fun MealEntryDialog(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 46.dp)
                                 .testTag("meal_gallery_button")
                         ) {
                             Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ගැලරිය (Gallery)", fontSize = 12.sp)
+                            Text("ගැලරිය (Gallery)", fontSize = 12.sp, textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -478,16 +485,21 @@ fun MealEntryDialog(
                     OutlinedButton(
                         onClick = onDismiss,
                         enabled = !isSaving,
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
-                        Text("අවලංගු කරන්න")
+                        Text("අවලංගු කරන්න", textAlign = TextAlign.Center)
                     }
 
                     Button(
                         onClick = { performSave() },
                         enabled = !isSaving,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("submit_meal_button")
                     ) {
                         if (isSaving) {
@@ -499,7 +511,7 @@ fun MealEntryDialog(
                         } else {
                             Icon(Icons.Default.Done, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("සුරකින්න")
+                            Text("සුරකින්න", textAlign = TextAlign.Center)
                         }
                     }
                 }

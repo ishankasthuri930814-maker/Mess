@@ -46,5 +46,6 @@ data class AppUser(
     val lastLocation: Map<String, Any>? = null,
     val lastOffDutyLocation: Map<String, Any>? = null,
     val adminSecretSeed: String = "",
+    val profilePhotoBase64: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

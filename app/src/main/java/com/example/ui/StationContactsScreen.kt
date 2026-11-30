@@ -40,6 +40,8 @@ import com.example.ui.theme.DutyActiveGreen
 import com.example.ui.theme.PoliceNavyDark
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
+import com.example.util.ContactActionsHelper
+import com.example.util.PhoneActionButtons
 
 internal enum class StationContactRoleFilter(val label: String) {
     ALL("සියල්ල"),
@@ -48,28 +50,11 @@ internal enum class StationContactRoleFilter(val label: String) {
 }
 
 internal fun dialStationContactPhone(context: Context, phone: String) {
-    val clean = phone.replace(" ", "").replace("-", "")
-    if (clean.isBlank()) return
-    try {
-        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
-    } catch (_: Exception) {
-        Toast.makeText(context, "ඇමතුම් ලබාගත නොහැක", Toast.LENGTH_SHORT).show()
-    }
+    ContactActionsHelper.dialPhone(context, phone)
 }
 
 internal fun openStationContactWhatsApp(context: Context, phone: String) {
-    val digits = phone.filter { it.isDigit() }
-    if (digits.isBlank()) return
-    val waNumber = when {
-        digits.startsWith("94") -> digits
-        digits.startsWith("0") && digits.length >= 10 -> "94${digits.drop(1)}"
-        else -> digits
-    }
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waNumber")))
-    } catch (_: Exception) {
-        Toast.makeText(context, "WhatsApp විවෘත කළ නොහැක", Toast.LENGTH_SHORT).show()
-    }
+    ContactActionsHelper.openWhatsAppCallOrChat(context, phone)
 }
 
 internal fun copyStationContactPhone(context: Context, phone: String, ownerName: String) {
@@ -297,11 +282,19 @@ internal fun LazyListScope.stationContactsItems(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = Color.White
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("add_missing_phone_btn")
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .testTag("add_missing_phone_btn")
                     ) {
-                        Text("එක් කරන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "එක් කරන්න",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -414,6 +407,7 @@ internal fun LazyListScope.stationContactsItems(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StationContactCard(
     contact: AppUser,
@@ -463,24 +457,14 @@ private fun StationContactCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(roleBgColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = when (contact.role) {
-                            "OIC" -> Icons.Default.Security
-                            "ADMIN_BRANCH" -> Icons.Default.AdminPanelSettings
-                            else -> Icons.Default.Person
-                        },
-                        contentDescription = roleLabel,
-                        tint = roleColor,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                UserAvatar(
+                    photoBase64 = contact.profilePhotoBase64,
+                    displayName = displayName,
+                    size = 46.dp,
+                    borderColor = roleColor,
+                    showOnlineDot = true,
+                    onlineDotColor = if (contact.isOnDuty && !contact.hideDutyStatus) DutyActiveGreen else Color(0xFF94A3B8)
+                )
 
                 Spacer(modifier = Modifier.width(12.dp))
 
@@ -525,9 +509,9 @@ private fun StationContactCard(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -598,12 +582,15 @@ private fun StationContactCard(
                         text = if (hasPhone) contact.phoneNumber else "දුරකථන අංකය සටහන් කර නැත",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (hasPhone) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (hasPhone) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 if (hasPhone) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = onCall,
                             colors = ButtonDefaults.buttonColors(
@@ -611,14 +598,20 @@ private fun StationContactCard(
                                 contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 40.dp)
                                 .testTag("call_contact_${contact.uid}")
                         ) {
                             Icon(Icons.Default.Call, contentDescription = "Call", modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("ඇමතුම්", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "ඇමතුම්",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
 
                         FilledTonalIconButton(

@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -132,18 +135,27 @@ fun LatestInAppNoticeBanner(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (isUrgent) MaterialTheme.colorScheme.error else PoliceNavyPrimary,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isUrgent) Icons.Default.PriorityHigh else Icons.Default.Campaign,
-                        contentDescription = "Notice",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
+            if (latest.senderPhotoBase64.isNotBlank()) {
+                UserAvatar(
+                    photoBase64 = latest.senderPhotoBase64,
+                    displayName = latest.senderName.ifBlank { latest.senderRole },
+                    size = 38.dp,
+                    borderColor = if (isUrgent) MaterialTheme.colorScheme.error else PoliceNavyPrimary
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isUrgent) MaterialTheme.colorScheme.error else PoliceNavyPrimary,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isUrgent) Icons.Default.PriorityHigh else Icons.Default.Campaign,
+                            contentDescription = "Notice",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(10.dp))
@@ -185,13 +197,15 @@ fun LatestInAppNoticeBanner(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = latest.message,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     lineHeight = 15.sp
                 )
             }
@@ -201,7 +215,13 @@ fun LatestInAppNoticeBanner(
                     onClick = onSendNotice,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text("යවන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "යවන්න",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -422,13 +442,25 @@ private fun NotificationItemCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "යැවූයේ: ${notification.senderName.ifBlank { notification.senderRole }}",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    UserAvatar(
+                        photoBase64 = notification.senderPhotoBase64,
+                        displayName = notification.senderName.ifBlank { notification.senderRole },
+                        size = 28.dp
+                    )
+                    Text(
+                        text = "යැවූයේ: ${notification.senderName.ifBlank { notification.senderRole }}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (timeMs > 0L) {
                     Text(
                         text = DateTimeUtils.formatFullDateTime(timeMs),
@@ -441,7 +473,7 @@ private fun NotificationItemCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SendNotificationDialog(
     viewModel: PoliceViewModel,
@@ -488,28 +520,26 @@ fun SendNotificationDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     FilterChip(
                         selected = targetType == "STATION",
                         onClick = { targetType = "STATION" },
-                        label = { Text("ස්ථානයට", fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text("ස්ථානයට", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = targetType == "USER",
                         onClick = { targetType = "USER" },
                         enabled = subordinates.isNotEmpty(),
-                        label = { Text("නිලධාරියෙකුට", fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text("නිලධාරියෙකුට", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = targetType == "ALL",
                         onClick = { targetType = "ALL" },
-                        label = { Text("සියලු දෙනාට", fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text("සියලු දෙනාට", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
                     )
                 }
 
@@ -550,21 +580,20 @@ fun SendNotificationDialog(
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     FilterChip(
                         selected = !isUrgent,
                         onClick = { isUrgent = false },
-                        label = { Text("සාමාන්‍ය (Normal)", fontSize = 12.sp) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text("සාමාන්‍ය (Normal)", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = isUrgent,
                         onClick = { isUrgent = true },
-                        label = { Text("හදිසි (Urgent)", fontSize = 12.sp) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text("හදිසි (Urgent)", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     )
                 }
 

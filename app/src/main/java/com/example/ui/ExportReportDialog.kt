@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -63,6 +66,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.PoliceThemeColors
 import com.example.util.DateTimeUtils
+import com.example.util.DutyHoursCalculator
 import com.example.util.ReportGenerator
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -151,8 +155,17 @@ fun ExportReportDialog(
         )
     }
 
-    // Preview Stats
-    val totalDutyMins = filteredDuty.sumOf { it.dutyDurationMinutes }
+    val realTimeNowMs by viewModel.realTimeTickMs.collectAsStateWithLifecycle()
+
+    // Preview Stats (accurate across overnight shifts and active duty)
+    val totalDutyMins = remember(allDutyRecords, startDate, endDate, realTimeNowMs) {
+        DutyHoursCalculator.computeTotalDutyMillisInRange(
+            allRecords = allDutyRecords,
+            startDateKey = startDate,
+            endDateKey = endDate,
+            nowMs = realTimeNowMs
+        ) / 60_000L
+    }
     val dutyHours = totalDutyMins / 60
     val dutyMins = totalDutyMins % 60
 
@@ -363,13 +376,19 @@ fun ExportReportDialog(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("generate_pdf_btn"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("PDF වාර්තාව සාදා බලන්න (View PDF)", fontWeight = FontWeight.Bold)
+                        Text(
+                            "PDF වාර්තාව සාදා බලන්න (View PDF)",
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
                     }
 
                     // Action 2: Share PDF File
@@ -385,12 +404,17 @@ fun ExportReportDialog(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("share_pdf_btn"),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("PDF ගොනුව බෙදාගන්න (Share PDF File)")
+                        Text(
+                            "PDF ගොනුව බෙදාගන්න (Share PDF File)",
+                            textAlign = TextAlign.Center
+                        )
                     }
 
                     // Action 3: Share WhatsApp Text Summary
@@ -401,8 +425,10 @@ fun ExportReportDialog(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("whatsapp_share_btn"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF128C7E),
                             contentColor = Color.White
@@ -410,7 +436,12 @@ fun ExportReportDialog(
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("WhatsApp මගින් යවන්න (Share on WhatsApp)", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(
+                            "WhatsApp මගින් යවන්න (Share on WhatsApp)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }

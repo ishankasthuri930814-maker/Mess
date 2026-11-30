@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -56,6 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -229,6 +231,10 @@ fun RunningChartCalculatorTab(
     var isConfirmDialogOpen by remember { mutableStateOf(false) }
 
     val distinctVehicles by viewModel.distinctVehicles.collectAsStateWithLifecycle()
+    val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
+    val allVehicles = remember(distinctVehicles, stationVehicles) {
+        (stationVehicles + distinctVehicles).distinct()
+    }
 
     // DatePicker
     val calendar = Calendar.getInstance()
@@ -415,17 +421,17 @@ fun RunningChartCalculatorTab(
                     .testTag("vehicle_number_input")
             )
 
-            if (distinctVehicles.isNotEmpty()) {
+            if (allVehicles.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(distinctVehicles) { veh ->
+                    items(allVehicles) { veh ->
                         FilterChip(
                             selected = vehicleNumber.equals(veh, ignoreCase = true),
                             onClick = {
                                 vehicleNumber = veh
                                 checkAutoFill(veh)
                             },
-                            label = { Text(veh, fontSize = 11.sp) }
+                            label = { Text(veh, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                         )
                     }
                 }
@@ -676,11 +682,14 @@ fun RunningChartCalculatorTab(
             OutlinedButton(
                 onClick = { resetCalculatorFields() },
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(0.9f)
+                    .heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("හිස් කරන්න")
+                Text("හිස් කරන්න", textAlign = TextAlign.Center)
             }
 
             Button(
@@ -694,11 +703,17 @@ fun RunningChartCalculatorTab(
                     contentColor = Color.White
                 ),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1.2f)
+                    .heightIn(min = 48.dp)
                     .testTag("save_running_chart_btn")
             ) {
-                Text("ඊළඟ (Next / සත්‍යාපනය)", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "ඊළඟ (Next / සත්‍යාපනය)",
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
             }
         }
 
@@ -909,15 +924,21 @@ fun ConfirmRunningChartDialog(
                     ) {
                         OutlinedButton(
                             onClick = onDismiss,
-                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("වෙනස් කරන්න (Edit)")
+                            Text("වෙනස් කරන්න (Edit)", textAlign = TextAlign.Center)
                         }
 
                         Button(
                             onClick = onConfirm,
-                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = DutyActiveGreen,
@@ -926,7 +947,11 @@ fun ConfirmRunningChartDialog(
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("තහවුරු කර සුරකින්න", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "තහවුරු කර සුරකින්න",
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }

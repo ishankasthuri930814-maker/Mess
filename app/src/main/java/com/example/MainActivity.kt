@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreVert
@@ -51,6 +54,8 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import com.example.ui.ExportReportDialog
+import com.example.ui.OfficerFieldToolkitDialog
+import com.example.ui.WarrantsNoticesDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -148,7 +153,9 @@ import com.example.ui.AdminBranchRegistrationScreen
 import com.example.ui.AdminBranchDashboardScreen
 import com.example.ui.ChatTopBarButton
 import com.example.ui.LatestInAppNoticeBanner
+import com.example.ui.StationCallDialog
 import com.example.ui.StationChatDialog
+import com.example.ui.UserAvatar
 import com.example.data.DutyAssignment
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.PaddingValues
@@ -254,6 +261,20 @@ class MainActivity : ComponentActivity() {
             viewModel.activatePendingLiveMonitorFromForeground(this)
             intent.removeExtra("open_live_monitor_session_id")
         }
+        if (intent.getBooleanExtra("open_chat_hub", false) || intent.hasExtra("open_chat_thread_id")) {
+            val threadId = intent.getStringExtra("open_chat_thread_id")
+            viewModel.openChatFromNotification(threadId)
+            intent.removeExtra("open_chat_hub")
+            intent.removeExtra("open_chat_thread_id")
+        }
+        intent.getStringExtra("open_call_id")?.takeIf { it.isNotBlank() }?.let { callId ->
+            viewModel.openCallFromNotification(callId)
+            intent.removeExtra("open_call_id")
+        }
+        if (intent.getBooleanExtra("open_bulletin_board", false)) {
+            viewModel.openBulletinBoardFromNotification()
+            intent.removeExtra("open_bulletin_board")
+        }
     }
 }
 
@@ -272,13 +293,18 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     DisposableEffect(lifecycleOwner, appUser?.uid, appUser?.isOnDuty, appUser?.status) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                Lifecycle.Event.ON_START -> {
+                    viewModel.setAppInForeground(true)
+                }
                 Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setAppInForeground(true)
                     viewModel.syncLocationTrackingOnLifecycle()
                     viewModel.syncMediaPermissions(rootContext)
                     LiveMonitorService.ensureStandbyIfOnDuty(rootContext, appUser)
                     viewModel.activatePendingLiveMonitorFromForeground(rootContext)
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    viewModel.setAppInForeground(false)
                     val u = appUser
                     if (u != null &&
                         u.role == "OFFICER" &&
@@ -299,6 +325,7 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            viewModel.setAppInForeground(false)
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -413,6 +440,7 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
             isDarkTheme = isDarkTheme,
             onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) }
         )
+        StationCallDialog(viewModel = viewModel)
         return
     }
 
@@ -466,6 +494,7 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                 isDarkTheme = isDarkTheme,
                 onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) }
             )
+            StationCallDialog(viewModel = viewModel)
         }
         return
     }
@@ -586,6 +615,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     var isExportReportDialogOpen by remember { mutableStateOf(false) }
     var isNotificationsDialogOpen by remember { mutableStateOf(false) }
     var isChatDialogOpen by remember { mutableStateOf(false) }
+    var isBulletinDialogOpen by remember { mutableStateOf(false) }
+    var isFieldToolkitOpen by remember { mutableStateOf(false) }
     var isSendSosDialogOpen by remember { mutableStateOf(false) }
     var isMoreMenuExpanded by remember { mutableStateOf(false) }
     var showBgLocationDisclosureDialog by remember { mutableStateOf(false) }
@@ -599,7 +630,10 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     val myTodayAssignedDuty by viewModel.myTodayAssignedDuty.collectAsStateWithLifecycle()
     val unreadNotifCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
-    val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
+    val unreadChatCount by viewModel.totalUnreadChatCount.collectAsStateWithLifecycle()
+    val pendingOpenChatHub by viewModel.pendingOpenChatHub.collectAsStateWithLifecycle()
+    val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
+    val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
     val nearbyEmergencyAlerts by viewModel.nearbyEmergencyAlerts.collectAsStateWithLifecycle()
     val myCurrentLocation by viewModel.myCurrentLocation.collectAsStateWithLifecycle()
     val activeEmergencyPopup by viewModel.activeEmergencyPopup.collectAsStateWithLifecycle()
@@ -608,6 +642,20 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     val incomingMonitorSession by viewModel.incomingMonitorSession.collectAsStateWithLifecycle()
     val activeStreamingSessionId by LiveMonitorService.activeStreamingSessionId.collectAsStateWithLifecycle()
     val isOnDuty = appUser?.isOnDuty ?: (latestShift?.type == "ON_DUTY")
+
+    LaunchedEffect(pendingOpenChatHub) {
+        if (pendingOpenChatHub) {
+            isChatDialogOpen = true
+            viewModel.consumePendingChatHub()
+        }
+    }
+
+    LaunchedEffect(pendingOpenBulletinBoard) {
+        if (pendingOpenBulletinBoard) {
+            isBulletinDialogOpen = true
+            viewModel.consumePendingBulletinBoard()
+        }
+    }
 
     LaunchedEffect(incomingMonitorSession?.sessionId, incomingMonitorSession?.status, isOnDuty) {
         val sess = incomingMonitorSession
@@ -827,11 +875,21 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                         IconButton(
                             onClick = { currentScreen = Screen.PROFILE }
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Person,
-                                contentDescription = "Officer Profile",
-                                tint = if (currentScreen == Screen.PROFILE) BadgeGold else Color.White
-                            )
+                            val photoB64 = appUser?.profilePhotoBase64
+                            if (!photoB64.isNullOrBlank()) {
+                                UserAvatar(
+                                    photoBase64 = photoB64,
+                                    displayName = appUser?.displayName ?: "Me",
+                                    size = 30.dp,
+                                    borderColor = if (currentScreen == Screen.PROFILE) BadgeGold else Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Person,
+                                    contentDescription = "Officer Profile",
+                                    tint = if (currentScreen == Screen.PROFILE) BadgeGold else Color.White
+                                )
+                            }
                         }
 
                         // Overflow Menu (PDF Export & Dark Mode) so TopBar stays clean
@@ -850,6 +908,39 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                                 expanded = isMoreMenuExpanded,
                                 onDismissRequest = { isMoreMenuExpanded = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (unreadBulletinCount > 0) "වරෙන්තු / දැන්වීම් ($unreadBulletinCount)"
+                                            else "වරෙන්තු සහ දැන්වීම්"
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Gavel,
+                                            contentDescription = null,
+                                            tint = Color(0xFFDC2626)
+                                        )
+                                    },
+                                    onClick = {
+                                        isMoreMenuExpanded = false
+                                        isBulletinDialogOpen = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("ක්ෂේත්‍ර මෙවලම් (නීති / 24h)") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Handyman,
+                                            contentDescription = null,
+                                            tint = PoliceThemeColors.tealAccent
+                                        )
+                                    },
+                                    onClick = {
+                                        isMoreMenuExpanded = false
+                                        isFieldToolkitOpen = true
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("වාර්තා PDF (Export)") },
                                     leadingIcon = {
@@ -992,12 +1083,20 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                                 contentColor = Color(0xFF991B1B)
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("officer_stop_live_monitor_btn")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("officer_stop_live_monitor_btn")
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("නවත්වන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "නවත්වන්න",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -1060,7 +1159,9 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                             activePhotoView = ActivePhotoView(path, title, compKb, origKb)
                         },
                         onOpenMap = { viewModel.openRouteMapDialog() },
-                        onOpenSos = { isSendSosDialogOpen = true }
+                        onOpenSos = { isSendSosDialogOpen = true },
+                        onOpenBulletins = { isBulletinDialogOpen = true },
+                        onOpenFieldToolkit = { isFieldToolkitOpen = true }
                     )
 
                 Screen.DUTY -> DutyScreen(
@@ -1265,6 +1366,21 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
         )
     }
 
+    if (isBulletinDialogOpen) {
+        WarrantsNoticesDialog(
+            viewModel = viewModel,
+            onDismiss = { isBulletinDialogOpen = false }
+        )
+    }
+
+    if (isFieldToolkitOpen) {
+        OfficerFieldToolkitDialog(
+            onDismiss = { isFieldToolkitOpen = false }
+        )
+    }
+
+    StationCallDialog(viewModel = viewModel)
+
     if (showBgLocationDisclosureDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         AlertDialog(
             onDismissRequest = { showBgLocationDisclosureDialog = false },
@@ -1382,19 +1498,24 @@ private fun RemovedFromStationScreen(viewModel: PoliceViewModel) {
                         )
                     },
                     enabled = newStationCode.isNotBlank() && !isSubmitting,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("removed_rejoin_submit_btn")
                 ) {
-                    Text("නව ස්ථානයට ඉල්ලීම යවන්න")
+                    Text("නව ස්ථානයට ඉල්ලීම යවන්න", textAlign = TextAlign.Center)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = { viewModel.logout() },
-                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("ඉවත් වන්න (Sign Out)")
+                    Text("ඉවත් වන්න (Sign Out)", textAlign = TextAlign.Center)
                 }
             }
         }

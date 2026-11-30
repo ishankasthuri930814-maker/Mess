@@ -18,7 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -28,6 +30,8 @@ import com.example.ui.theme.DutyActiveGreen
 import com.example.ui.theme.DutyOffOrange
 import com.example.ui.theme.PoliceThemeColors
 import com.example.util.DateTimeUtils
+import com.example.util.DutyHoursCalculator
+import com.example.util.PhoneActionButtons
 
 @Composable
 fun OfficerDetailDialog(
@@ -39,8 +43,16 @@ fun OfficerDetailDialog(
     val dutyLogs by viewModel.selectedOfficerActivity.collectAsStateWithLifecycle()
     val messLogs by viewModel.selectedOfficerMessRecords.collectAsStateWithLifecycle()
     val runningCharts by viewModel.selectedOfficerRunningCharts.collectAsStateWithLifecycle()
+    val realTimeNowMs by viewModel.realTimeTickMs.collectAsStateWithLifecycle()
 
     val currentOfficer = officer ?: return
+    val officerDutySnapshot = remember(dutyLogs, currentOfficer.isOnDuty, realTimeNowMs) {
+        DutyHoursCalculator.computeSnapshot(
+            allRecords = dutyLogs,
+            nowMs = realTimeNowMs,
+            isOfficiallyOnDuty = currentOfficer.isOnDuty
+        )
+    }
     var selectedSection by remember { mutableIntStateOf(0) }
     var isRemoveDialogOpen by remember { mutableStateOf(false) }
 
@@ -89,23 +101,14 @@ fun OfficerDetailDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(
-                                if (currentOfficer.isOnDuty) PoliceThemeColors.greenText.copy(alpha = 0.2f)
-                                else PoliceThemeColors.navyText.copy(alpha = 0.15f),
-                                CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Person,
-                            contentDescription = null,
-                            tint = if (currentOfficer.isOnDuty) PoliceThemeColors.greenText else PoliceThemeColors.navyText,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                    UserAvatar(
+                        photoBase64 = currentOfficer.profilePhotoBase64,
+                        displayName = currentOfficer.displayName,
+                        size = 52.dp,
+                        borderColor = if (currentOfficer.isOnDuty && !currentOfficer.hideDutyStatus) DutyActiveGreen else PoliceThemeColors.navyText,
+                        showOnlineDot = true,
+                        onlineDotColor = if (currentOfficer.isOnDuty && !currentOfficer.hideDutyStatus) DutyActiveGreen else Color(0xFF94A3B8)
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -179,30 +182,23 @@ fun OfficerDetailDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (currentOfficer.phoneNumber.isNotBlank()) {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Default.Phone, contentDescription = null, tint = PoliceThemeColors.greenText, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("පුද්ගලික දුරකථන අංකය", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(currentOfficer.phoneNumber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Phone, contentDescription = null, tint = PoliceThemeColors.greenText, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("පුද්ගලික දුරකථන අංකය", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(currentOfficer.phoneNumber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                Button(
-                                    onClick = { dialOfficer(currentOfficer.phoneNumber) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = DutyActiveGreen,
-                                        contentColor = Color.White
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("call_officer_detail_btn")
-                                ) {
-                                    Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Call", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
+                                PhoneActionButtons(
+                                    phoneNumber = currentOfficer.phoneNumber,
+                                    compact = false,
+                                    testTagPrefix = "detail_officer"
+                                )
                             }
                         } else {
                             Text(
@@ -296,40 +292,46 @@ fun OfficerDetailDialog(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (hasCamPerm) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                    contentDescription = null,
-                                    tint = if (hasCamPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (hasCamPerm) "කැමරා ✓" else "කැමරා ✗",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (hasCamPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (hasCamPerm) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                        contentDescription = null,
+                                        tint = if (hasCamPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (hasCamPerm) "කැමරා ✓" else "කැමරා ✗",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        color = if (hasCamPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (hasMicPerm) Icons.Default.Mic else Icons.Default.MicOff,
+                                        contentDescription = null,
+                                        tint = if (hasMicPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (hasMicPerm) "ශ්‍රව්‍ය ✓" else "ශ්‍රව්‍ය ✗",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        color = if (hasMicPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (hasMicPerm) Icons.Default.Mic else Icons.Default.MicOff,
-                                    contentDescription = null,
-                                    tint = if (hasMicPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (hasMicPerm) "ශ්‍රව්‍ය ✓" else "ශ්‍රව්‍ය ✗",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (hasMicPerm) PoliceThemeColors.greenText else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(modifier = Modifier.weight(1f))
                             Button(
                                 onClick = {
                                     viewModel.startOicLiveMonitor(currentOfficer)
@@ -341,8 +343,10 @@ fun OfficerDetailDialog(
                                     contentColor = Color.White
                                 ),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("detail_live_monitor_btn")
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 42.dp)
+                                    .testTag("detail_live_monitor_btn")
                             ) {
                                 Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
@@ -352,15 +356,65 @@ fun OfficerDetailDialog(
                                         !hasAnyMediaPerm -> "අවසර නැත"
                                         else -> "සජීවී Cam / Audio"
                                     },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Real-time Duty Hours Summary for Selected Officer
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = DutyActiveGreen.copy(alpha = 0.08f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, DutyActiveGreen.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "අද රාජකාරි: ${DutyHoursCalculator.formatHoursMinutesSinhala(officerDutySnapshot.todayMinutes)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PoliceThemeColors.greenText
+                            )
+                            Text(
+                                text = "මෙම මස: ${DutyHoursCalculator.formatHoursMinutesSinhala(officerDutySnapshot.monthMinutes)}",
+                                fontSize = 10.5.sp,
+                                color = PoliceThemeColors.navyText,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (officerDutySnapshot.isOngoing) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = DutyActiveGreen.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "🔴 ${DutyHoursCalculator.formatLiveStopwatchHms(officerDutySnapshot.currentShiftElapsedMillis)}",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = PoliceThemeColors.greenText,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Data Section Selector Tabs (Duty / Mess / Running Chart)
                 TabRow(selectedTabIndex = selectedSection) {
@@ -558,7 +612,7 @@ fun OfficerDetailDialog(
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
@@ -566,14 +620,25 @@ fun OfficerDetailDialog(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("detail_remove_officer_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .heightIn(min = 46.dp)
+                            .testTag("detail_remove_officer_btn")
                     ) {
                         Icon(Icons.Default.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("ස්ථානයෙන් ඉවත් කරන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("ස්ථානයෙන් ඉවත් කරන්න", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     }
-                    Button(onClick = onDismiss) {
-                        Text("වසන්න (Close)")
+                    Button(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .heightIn(min = 46.dp)
+                    ) {
+                        Text("වසන්න (Close)", fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     }
                 }
             }

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -190,19 +191,26 @@ fun OICStationTransferDialog(
                                 Text(
                                     text = "මාරු කරන නිලධාරීන් තෝරන්න (${selectedOfficerUids.count { it.value }}/${subordinates.size})",
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
                                 )
 
-                                Row {
-                                    TextButton(onClick = {
-                                        subordinates.forEach { selectedOfficerUids[it.uid] = true }
-                                    }) {
-                                        Text("සියල්ල (All)", fontSize = 11.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            subordinates.forEach { selectedOfficerUids[it.uid] = true }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("සියල්ල", fontSize = 11.sp, maxLines = 1, softWrap = false)
                                     }
-                                    TextButton(onClick = {
-                                        subordinates.forEach { selectedOfficerUids[it.uid] = false }
-                                    }) {
-                                        Text("ඉවත් (None)", fontSize = 11.sp)
+                                    TextButton(
+                                        onClick = {
+                                            subordinates.forEach { selectedOfficerUids[it.uid] = false }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("ඉවත්", fontSize = 11.sp, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -273,9 +281,10 @@ fun OICStationTransferDialog(
                                     }
                                 },
                                 enabled = newOicCodeForSubordinates.isNotBlank() && selectedCount > 0,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp),
+                                    .heightIn(min = 48.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = DutyActiveGreen,
                                     contentColor = Color.White
@@ -284,7 +293,8 @@ fun OICStationTransferDialog(
                                 Text(
                                     text = "තෝරාගත් නිලධාරීන් ($selectedCount) නව OIC වෙත පවරන්න",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -383,9 +393,10 @@ fun OICStationTransferDialog(
                                     }
                                 },
                                 enabled = newStationName.isNotBlank(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp),
+                                    .heightIn(min = 48.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = PoliceNavyPrimary,
                                     contentColor = Color.White
@@ -394,7 +405,8 @@ fun OICStationTransferDialog(
                                 Text(
                                     text = "නව ස්ථානය භාරගන්න (Update Station & Code)",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }

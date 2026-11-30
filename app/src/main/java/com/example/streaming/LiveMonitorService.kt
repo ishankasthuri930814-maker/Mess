@@ -14,6 +14,9 @@ import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -98,6 +101,8 @@ class LiveMonitorService : Service(), LifecycleOwner {
 
     private var videoSeq: Long = 0L
     private var lastFrameSentMs: Long = 0L
+    private var lastVideoRttMs: Long = 220L
+    private var lowDataMode: Boolean = false
     private val isVideoUploading = AtomicBoolean(false)
     private var audioSeq: Long = 0L
 
@@ -516,6 +521,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                 val status = snap.getString("status") ?: "ENDED"
                 val expiresAtMs = snap.getLong("expiresAtMs") ?: 0L
                 val lens = snap.getString("lensFacing") ?: "BACK"
+                lowDataMode = snap.getBoolean("lowDataMode") ?: false
                 val now = System.currentTimeMillis()
 
                 if (status == "ENDED" || (expiresAtMs > 0L && now >= expiresAtMs)) {
@@ -571,18 +577,27 @@ class LiveMonitorService : Service(), LifecycleOwner {
                     try {
                         val now = System.currentTimeMillis()
                         val sid = activeSessionId
+                        val videoCfg = LiveMediaCodecUtils.computeAdaptiveVideoProfile(
+                            lowDataMode = lowDataMode,
+                            rttMs = lastVideoRttMs
+                        )
                         if (sessionGeneration.get() == expectedGen &&
                             sid.isNotBlank() &&
-                            (now - lastFrameSentMs) >= FRAME_INTERVAL_MS &&
+                            (now - lastFrameSentMs) >= videoCfg.frameIntervalMs &&
                             isVideoUploading.compareAndSet(false, true)
                         ) {
                             lastFrameSentMs = now
-                            val jpegTriple = LiveMediaCodecUtils.imageProxyToCompactJpeg(image, quality = 44)
+                            val jpegTriple = LiveMediaCodecUtils.imageProxyToCompactJpeg(
+                                image = image,
+                                quality = videoCfg.jpegQuality,
+                                maxDimension = videoCfg.maxDimensionPx
+                            )
                             if (jpegTriple != null) {
                                 val (jpegBytes, w, h) = jpegTriple
                                 val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
                                 val seq = ++videoSeq
                                 val slotIdx = (seq % VIDEO_SLOT_COUNT).toInt()
+                                val uploadStartedAt = System.currentTimeMillis()
                                 val payload = mapOf(
                                     "slotIndex" to slotIdx,
                                     "seq" to seq,
@@ -597,7 +612,10 @@ class LiveMonitorService : Service(), LifecycleOwner {
                                 db.collection("live_monitors").document(sid)
                                     .collection("video_slots").document("slot_$slotIdx")
                                     .set(payload)
-                                    .addOnCompleteListener { isVideoUploading.set(false) }
+                                    .addOnCompleteListener {
+                                        lastVideoRttMs = (System.currentTimeMillis() - uploadStartedAt).coerceIn(80L, 4000L)
+                                        isVideoUploading.set(false)
+                                    }
                             } else {
                                 isVideoUploading.set(false)
                             }
@@ -659,7 +677,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
         audioJob?.cancel()
         if (!wantMic || !hasMicPermission(this)) return
         audioJob = serviceScope.launch {
-            val sampleRate = LiveMediaCodecUtils.AUDIO_SAMPLE_RATE
+            val sampleRate = LiveMediaCodecUtils.HIGH_VOICE_SAMPLE_RATE
             val chunkSamples = (sampleRate * AUDIO_CHUNK_MS) / 1000
             val minBufBytes = AudioRecord.getMinBufferSize(
                 sampleRate,
@@ -668,14 +686,27 @@ class LiveMonitorService : Service(), LifecycleOwner {
             ).coerceAtLeast(chunkSamples * 2)
 
             var recorder: AudioRecord? = null
+            var noiseSuppressor: NoiseSuppressor? = null
+            var echoCanceler: AcousticEchoCanceler? = null
+            var gainControl: AutomaticGainControl? = null
             try {
                 recorder = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     sampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    minBufBytes * 2
+                    minBufBytes * 3
                 )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    recorder.release()
+                    recorder = AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        LiveMediaCodecUtils.AUDIO_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBufBytes * 2
+                    )
+                }
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                     Log.w(TAG, "AudioRecord failed to initialize")
                     db.collection("live_monitors").document(sessionId).update(
@@ -683,17 +714,41 @@ class LiveMonitorService : Service(), LifecycleOwner {
                     )
                     return@launch
                 }
+
+                val sessionAudioId = recorder.audioSessionId
+                try {
+                    if (NoiseSuppressor.isAvailable()) {
+                        noiseSuppressor = NoiseSuppressor.create(sessionAudioId)?.apply { enabled = true }
+                    }
+                } catch (_: Exception) {
+                }
+                try {
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        echoCanceler = AcousticEchoCanceler.create(sessionAudioId)?.apply { enabled = true }
+                    }
+                } catch (_: Exception) {
+                }
+                try {
+                    if (AutomaticGainControl.isAvailable()) {
+                        gainControl = AutomaticGainControl.create(sessionAudioId)?.apply { enabled = true }
+                    }
+                } catch (_: Exception) {
+                }
+
+                val activeRate = recorder.sampleRate
+                val activeChunkSamples = (activeRate * AUDIO_CHUNK_MS) / 1000
                 recorder.startRecording()
-                val readBuffer = ShortArray(chunkSamples)
+                val readBuffer = ShortArray(activeChunkSamples)
                 while (isActive && sessionGeneration.get() == expectedGen && activeSessionId == sessionId) {
                     var filled = 0
-                    while (filled < chunkSamples && isActive && sessionGeneration.get() == expectedGen) {
-                        val r = recorder.read(readBuffer, filled, chunkSamples - filled)
+                    while (filled < activeChunkSamples && isActive && sessionGeneration.get() == expectedGen) {
+                        val r = recorder.read(readBuffer, filled, activeChunkSamples - filled)
                         if (r <= 0) break
                         filled += r
                     }
                     if (filled > 0 && sessionGeneration.get() == expectedGen && activeSessionId == sessionId) {
-                        val compressed = LiveMediaCodecUtils.encodeImaAdpcm(readBuffer, filled)
+                        val cleanedPcm = LiveMediaCodecUtils.preprocessVoicePcm(readBuffer, filled)
+                        val compressed = LiveMediaCodecUtils.encodeImaAdpcm(cleanedPcm, cleanedPcm.size)
                         val b64 = Base64.encodeToString(compressed, Base64.NO_WRAP)
                         val seq = ++audioSeq
                         val slotIdx = (seq % AUDIO_SLOT_COUNT).toInt()
@@ -701,8 +756,8 @@ class LiveMonitorService : Service(), LifecycleOwner {
                             "slotIndex" to slotIdx,
                             "seq" to seq,
                             "adpcmBase64" to b64,
-                            "sampleRate" to sampleRate,
-                            "sampleCount" to filled,
+                            "sampleRate" to activeRate,
+                            "sampleCount" to cleanedPcm.size,
                             "timestampMs" to System.currentTimeMillis(),
                             "officerUid" to activeOfficerUid,
                             "oicUid" to activeOicUid,
@@ -716,6 +771,9 @@ class LiveMonitorService : Service(), LifecycleOwner {
             } catch (e: Exception) {
                 Log.w(TAG, "Audio capture loop terminated", e)
             } finally {
+                try { noiseSuppressor?.release() } catch (_: Exception) {}
+                try { echoCanceler?.release() } catch (_: Exception) {}
+                try { gainControl?.release() } catch (_: Exception) {}
                 try {
                     recorder?.stop()
                 } catch (_: Exception) {

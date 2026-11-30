@@ -73,6 +73,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -85,6 +87,8 @@ import com.example.ui.theme.PoliceNavyDark
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceSlate
 import com.example.ui.theme.PoliceThemeColors
+import com.example.util.ContactActionsHelper
+import com.example.util.PhoneActionButtons
 
 @Composable
 fun DirectoryScreen(
@@ -105,28 +109,11 @@ fun DirectoryScreen(
     }
 
     fun makeCall(phone: String) {
-        val clean = phone.replace(" ", "").replace("-", "")
-        if (clean.isBlank()) return
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean"))
-        try {
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(context, "ඇමතුම් ලබාගත නොහැක", Toast.LENGTH_SHORT).show()
-        }
+        ContactActionsHelper.dialPhone(context, phone)
     }
 
     fun openWhatsApp(phone: String) {
-        var clean = phone.replace(" ", "").replace("-", "")
-        if (clean.startsWith("0")) {
-            clean = "94" + clean.substring(1)
-        }
-        val url = "https://api.whatsapp.com/send?phone=$clean"
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        try {
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(context, "WhatsApp විවෘත කළ නොහැක", Toast.LENGTH_SHORT).show()
-        }
+        ContactActionsHelper.openWhatsAppCallOrChat(context, phone)
     }
 
     fun copyToClipboard(label: String, text: String) {
@@ -166,11 +153,14 @@ fun DirectoryScreen(
                 text = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "ස්ථානීය සබඳතා (${stationContacts.size})",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -182,11 +172,14 @@ fun DirectoryScreen(
                 text = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "සමස්ත නාමාවලිය",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -578,24 +571,27 @@ fun PoliceContactCard(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "ප්‍රධාන දුරකථන / Primary Telephone", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(text = contact.primaryPhone, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "ප්‍රධාන දුරකථන / Primary Telephone",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = contact.primaryPhone,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        // Call button
-                        Button(
-                            onClick = { onCall(contact.primaryPhone) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = DutyActiveGreen,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Call", fontSize = 12.sp)
-                        }
+                        PhoneActionButtons(
+                            phoneNumber = contact.primaryPhone,
+                            compact = true,
+                            testTagPrefix = "dir_primary_${contact.displayName.hashCode()}"
+                        )
 
                         IconButton(
                             onClick = { onCopy(contact.displayName, contact.primaryPhone) },
@@ -630,43 +626,33 @@ fun PoliceContactCard(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "ජංගම දුරකථන / Mobile", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(text = contact.secondaryPhone, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "ජංගම දුරකථන / Mobile",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = contact.secondaryPhone,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        Button(
-                            onClick = { onCall(contact.secondaryPhone) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = DutyActiveGreen,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Call", fontSize = 11.sp)
-                        }
+                        PhoneActionButtons(
+                            phoneNumber = contact.secondaryPhone,
+                            compact = true,
+                            testTagPrefix = "dir_mobile_${contact.displayName.hashCode()}"
+                        )
 
                         Spacer(modifier = Modifier.width(4.dp))
 
-                        Button(
-                            onClick = { onWhatsApp(contact.secondaryPhone) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF059669),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text("WhatsApp", fontSize = 10.sp)
-                        }
-
                         IconButton(
                             onClick = { onCopy(contact.displayName, contact.secondaryPhone) },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(16.dp))
                         }
@@ -703,36 +689,18 @@ fun PoliceContactCard(
                             text = "$label: $number",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
 
-                        Button(
-                            onClick = { onCall(number) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = DutyActiveGreen,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Text("Call", fontSize = 10.sp)
-                        }
+                        Spacer(modifier = Modifier.width(8.dp))
 
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        Button(
-                            onClick = { onWhatsApp(number) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF059669),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) {
-                            Text("WhatsApp", fontSize = 10.sp)
-                        }
+                        PhoneActionButtons(
+                            phoneNumber = number,
+                            compact = true,
+                            testTagPrefix = "dir_oic_${label.replace(" ", "_").lowercase()}"
+                        )
                     }
                 }
             }

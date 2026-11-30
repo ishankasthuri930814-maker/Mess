@@ -16,6 +16,7 @@ data class EmergencyAlert(
     val senderBadge: String = "",
     val senderRole: String = "OFFICER", // "OIC" or "OFFICER"
     val senderPhone: String = "",
+    val senderPhotoBase64: String = "",
     val oicStationCode: String = "",
     val message: String = "",
     val lat: Double = 0.0,

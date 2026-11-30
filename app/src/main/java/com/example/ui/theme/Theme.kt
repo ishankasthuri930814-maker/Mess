@@ -1,7 +1,10 @@
 package com.example.ui.theme
 
+import android.annotation.SuppressLint
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -10,6 +13,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -24,7 +28,7 @@ private val DarkColorScheme =
         onPrimaryContainer = PoliceBlueLight,
         secondary = DarkSecondary,
         onSecondary = PoliceNavyDark,
-        secondaryContainer = Color(0xFF1E3A5F),
+        secondaryContainer = Color(0xFF173A5E),
         onSecondaryContainer = Color(0xFFE0F2FE),
         tertiary = DarkTertiary,
         onTertiary = PoliceNavyDark,
@@ -50,10 +54,10 @@ private val LightColorScheme =
         onPrimary = Color.White,
         primaryContainer = PoliceBlueLight,
         onPrimaryContainer = PoliceNavyPrimary,
-        secondary = PoliceSlate,
+        secondary = VibrantIndigo,
         onSecondary = Color.White,
-        secondaryContainer = Color(0xFFE2E8F0),
-        onSecondaryContainer = PoliceNavyPrimary,
+        secondaryContainer = Color(0xFFE0E7FF),
+        onSecondaryContainer = Color(0xFF1E1B4B),
         tertiary = BadgeGold,
         onTertiary = Color.White,
         tertiaryContainer = BadgeGoldLight,
@@ -96,12 +100,37 @@ object PoliceThemeColors {
 
     val mutedText: Color
         @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+
+    val indigoAccent: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) VibrantIndigoBright else VibrantIndigo
+
+    val tealAccent: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) VibrantTealBright else VibrantTeal
+
+    val purpleAccent: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) VibrantPurpleBright else VibrantPurple
+
+    val pinkAccent: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) VibrantPinkBright else VibrantPink
+
+    val cyanAccent: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) VibrantCyanBright else VibrantCyan
+
+    val coralAccent: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) VibrantCoralBright else VibrantCoral
+
+    val amberAccent: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) VibrantAmberBright else VibrantAmber
+
+    val whatsappGreen: Color
+        @Composable get() = if (MaterialTheme.colorScheme.isDark) WhatsAppGreenBright else WhatsAppGreen
 }
 
+@SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
 fun MyApplicationTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false, // Keep distinctive Police Navy identity
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colorScheme =
@@ -115,12 +144,18 @@ fun MyApplicationTheme(
         }
 
     val currentDensity = LocalDensity.current
-    val compactFontDensity = Density(
-        density = currentDensity.density,
-        fontScale = (currentDensity.fontScale * 0.56f).coerceIn(0.50f, 0.85f)
-    )
 
-    CompositionLocalProvider(LocalDensity provides compactFontDensity) {
-        MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val adaptiveFontScale = computeAdaptiveFontScale(
+            maxWidthDp = maxWidth.value,
+            systemFontScale = currentDensity.fontScale
+        )
+        val adaptiveDensity = Density(
+            density = currentDensity.density,
+            fontScale = adaptiveFontScale
+        )
+        CompositionLocalProvider(LocalDensity provides adaptiveDensity) {
+            MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+        }
     }
 }

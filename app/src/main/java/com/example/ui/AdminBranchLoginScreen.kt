@@ -161,8 +161,9 @@ fun AdminBranchLoginScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
+                            .heightIn(min = 50.dp),
                         shape = RoundedCornerShape(25.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF1E293B),
                             contentColor = Color.White
@@ -180,7 +181,8 @@ fun AdminBranchLoginScreen(
                                 "Google සමඟ පිවිසෙන්න (Sign in)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
-                                color = Color.White
+                                color = Color.White,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }

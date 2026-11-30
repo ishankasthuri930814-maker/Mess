@@ -3,10 +3,12 @@ package com.example.ui
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.BadgeGold
@@ -194,9 +197,11 @@ fun EmailPasswordAuthSection(
                 label = {
                     Text(
                         text = "පිවිසෙන්න (Sign In)",
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = if (!isCreateAccount) FontWeight.Bold else FontWeight.Normal,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth()
                     )
                 },
@@ -218,9 +223,11 @@ fun EmailPasswordAuthSection(
                 label = {
                     Text(
                         text = "නව ගිණුමක් (Register)",
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = if (isCreateAccount) FontWeight.Bold else FontWeight.Normal,
                         textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth()
                     )
                 },
@@ -321,9 +328,10 @@ fun EmailPasswordAuthSection(
             enabled = !isLoadingExternal && emailOrUsername.isNotBlank() && password.isNotBlank(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .heightIn(min = 50.dp)
                 .testTag("email_auth_submit_button"),
             shape = RoundedCornerShape(25.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (isDarkCard) Color.White else PoliceNavyPrimary,
                 contentColor = if (isDarkCard) PoliceNavyDark else Color.White
@@ -343,7 +351,8 @@ fun EmailPasswordAuthSection(
                         "Username / Password මගින් පිවිසෙන්න"
                     },
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
                 )
             }
         }

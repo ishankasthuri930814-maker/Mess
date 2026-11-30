@@ -26,6 +26,7 @@
             "hasMicPermission": "boolean",
             "lastLocation": "map",
             "lastOffDutyLocation": "map",
+            "profilePhotoBase64": "string",
             "updatedAt": "timestamp"
           }
         }
@@ -144,6 +145,7 @@
             "senderUid": "string",
             "senderName": "string",
             "senderRole": "string",
+            "senderPhotoBase64": "string",
             "targetType": "string",
             "targetStationCode": "string",
             "targetUid": "string",
@@ -184,6 +186,7 @@
             "senderBadge": "string",
             "senderRole": "string",
             "senderPhone": "string",
+            "senderPhotoBase64": "string",
             "oicStationCode": "string",
             "message": "string",
             "lat": "number",
@@ -206,6 +209,7 @@
             "senderRole": "string",
             "senderRank": "string",
             "senderBadge": "string",
+            "senderPhotoBase64": "string",
             "message": "string",
             "messageType": "string",
             "attachmentName": "string",
@@ -287,6 +291,188 @@
                     "officerUid": "string",
                     "oicUid": "string",
                     "oicStationCode": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "private_chats": {
+      "documents": {
+        "{threadId}": {
+          "fields": {
+            "threadId": "string",
+            "participants": "array",
+            "oicStationCode": "string",
+            "lastMessage": "string",
+            "lastSenderUid": "string",
+            "lastSenderName": "string",
+            "lastMessageAtMs": "number",
+            "updatedAtMs": "number"
+          },
+          "subcollections": {
+            "messages": {
+              "documents": {
+                "{messageId}": {
+                  "fields": {
+                    "threadId": "string",
+                    "participants": "array",
+                    "oicStationCode": "string",
+                    "senderUid": "string",
+                    "senderName": "string",
+                    "senderRole": "string",
+                    "senderRank": "string",
+                    "senderBadge": "string",
+                    "senderPhotoBase64": "string",
+                    "recipientUid": "string",
+                    "message": "string",
+                    "messageType": "string",
+                    "attachmentName": "string",
+                    "attachmentMimeType": "string",
+                    "attachmentSizeBytes": "number",
+                    "attachmentDurationMs": "number",
+                    "attachmentChunkCount": "number",
+                    "expiresAtMs": "number",
+                    "createdAtMs": "number",
+                    "createdAt": "timestamp"
+                  },
+                  "subcollections": {
+                    "chunks": {
+                      "documents": {
+                        "{chunkIndex}": {
+                          "fields": {
+                            "chunkIndex": "number",
+                            "participants": "array",
+                            "oicStationCode": "string",
+                            "senderUid": "string",
+                            "expiresAtMs": "number",
+                            "data": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "station_calls": {
+      "documents": {
+        "{callId}": {
+          "fields": {
+            "callId": "string",
+            "oicStationCode": "string",
+            "callScope": "string",
+            "callType": "string",
+            "initiatorUid": "string",
+            "initiatorName": "string",
+            "initiatorRole": "string",
+            "initiatorPhotoBase64": "string",
+            "targetUid": "string",
+            "participantUids": "array",
+            "activeMemberUids": "array",
+            "status": "string",
+            "lowDataMode": "boolean",
+            "createdAtMs": "number",
+            "updatedAtMs": "number",
+            "expiresAtMs": "number",
+            "createdAt": "timestamp"
+          },
+          "subcollections": {
+            "participants": {
+              "documents": {
+                "{participantUid}": {
+                  "fields": {
+                    "uid": "string",
+                    "oicStationCode": "string",
+                    "displayName": "string",
+                    "role": "string",
+                    "rank": "string",
+                    "badgeNumber": "string",
+                    "photoBase64": "string",
+                    "state": "string",
+                    "isMuted": "boolean",
+                    "isCameraOn": "boolean",
+                    "updatedAtMs": "number"
+                  }
+                }
+              }
+            },
+            "video_slots": {
+              "documents": {
+                "{slotUid}": {
+                  "fields": {
+                    "uid": "string",
+                    "oicStationCode": "string",
+                    "seq": "number",
+                    "jpegBase64": "string",
+                    "width": "number",
+                    "height": "number",
+                    "timestampMs": "number"
+                  }
+                }
+              }
+            },
+            "audio_slots": {
+              "documents": {
+                "{slotKey}": {
+                  "fields": {
+                    "uid": "string",
+                    "oicStationCode": "string",
+                    "slotIndex": "number",
+                    "seq": "number",
+                    "adpcmBase64": "string",
+                    "sampleRate": "number",
+                    "sampleCount": "number",
+                    "timestampMs": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "station_bulletins": {
+      "documents": {
+        "{bulletinId}": {
+          "fields": {
+            "oicStationCode": "string",
+            "category": "string",
+            "title": "string",
+            "referenceNumber": "string",
+            "description": "string",
+            "priority": "string",
+            "warrantStatus": "string",
+            "attachmentType": "string",
+            "attachmentName": "string",
+            "attachmentMimeType": "string",
+            "attachmentSizeBytes": "number",
+            "attachmentChunkCount": "number",
+            "senderUid": "string",
+            "senderName": "string",
+            "senderRole": "string",
+            "senderRank": "string",
+            "senderBadge": "string",
+            "senderPhotoBase64": "string",
+            "createdAtMs": "number",
+            "updatedAtMs": "number",
+            "createdAt": "timestamp"
+          },
+          "subcollections": {
+            "chunks": {
+              "documents": {
+                "{chunkIndex}": {
+                  "fields": {
+                    "chunkIndex": "number",
+                    "oicStationCode": "string",
+                    "senderUid": "string",
+                    "data": "string"
                   }
                 }
               }

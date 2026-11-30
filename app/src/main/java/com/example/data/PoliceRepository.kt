@@ -18,6 +18,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.snapshots
 import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
@@ -64,6 +65,7 @@ class PoliceRepository(
                 val hideDuty = snapshot.getBoolean("hideDutyStatus") ?: user.hideDutyStatus
                 val hasCam = snapshot.getBoolean("hasCameraPermission") ?: user.hasCameraPermission
                 val hasMic = snapshot.getBoolean("hasMicPermission") ?: user.hasMicPermission
+                val photoB64 = snapshot.getString("profilePhotoBase64") ?: user.profilePhotoBase64
                 user.copy(
                     uid = if (user.uid.isBlank()) snapshot.id else user.uid,
                     isOnDuty = explicitOnDuty,
@@ -72,7 +74,8 @@ class PoliceRepository(
                     pauseLocationLogging = pauseLog,
                     hideDutyStatus = hideDuty,
                     hasCameraPermission = hasCam,
-                    hasMicPermission = hasMic
+                    hasMicPermission = hasMic,
+                    profilePhotoBase64 = photoB64
                 )
             }
         }
@@ -97,12 +100,31 @@ class PoliceRepository(
             "hideDutyStatus" to user.hideDutyStatus,
             "hasCameraPermission" to user.hasCameraPermission,
             "hasMicPermission" to user.hasMicPermission,
+            "profilePhotoBase64" to user.profilePhotoBase64.take(150_000),
             "adminSecretSeed" to user.adminSecretSeed,
             "updatedAt" to FieldValue.serverTimestamp()
         )
         user.oicStationCode?.let { payload["oicStationCode"] = it }
         user.lastLocation?.let { payload["lastLocation"] = it }
         db.collection("users").document(user.uid).set(payload).await()
+    }
+
+    suspend fun updateProfilePhoto(uid: String, photoBase64: String): Result<Unit> {
+        if (uid.isBlank()) return Result.failure(IllegalArgumentException("Invalid user ID"))
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "profilePhotoBase64" to photoBase64.take(150_000),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed updating profile photo", e)
+            Result.failure(e)
+        }
     }
 
     suspend fun updateMediaPermissions(uid: String, hasCamera: Boolean, hasMic: Boolean) {
@@ -174,6 +196,7 @@ class PoliceRepository(
                     val hideDuty = doc.getBoolean("hideDutyStatus") ?: user.hideDutyStatus
                     val hasCam = doc.getBoolean("hasCameraPermission") ?: user.hasCameraPermission
                     val hasMic = doc.getBoolean("hasMicPermission") ?: user.hasMicPermission
+                    val photoB64 = doc.getString("profilePhotoBase64") ?: user.profilePhotoBase64
                     user.copy(
                         uid = if (user.uid.isBlank()) doc.id else user.uid,
                         isOnDuty = explicitOnDuty,
@@ -182,7 +205,8 @@ class PoliceRepository(
                         pauseLocationLogging = pauseLog,
                         hideDutyStatus = hideDuty,
                         hasCameraPermission = hasCam,
-                        hasMicPermission = hasMic
+                        hasMicPermission = hasMic,
+                        profilePhotoBase64 = photoB64
                     )
                 }
             }.filter { it.role == "OFFICER" || it.role == "ADMIN_BRANCH" }
@@ -278,11 +302,13 @@ class PoliceRepository(
                         val explicitOnDuty = doc.getBoolean("isOnDuty") ?: user.isOnDuty
                         val hasCam = doc.getBoolean("hasCameraPermission") ?: user.hasCameraPermission
                         val hasMic = doc.getBoolean("hasMicPermission") ?: user.hasMicPermission
+                        val photoB64 = doc.getString("profilePhotoBase64") ?: user.profilePhotoBase64
                         user.copy(
                             uid = if (user.uid.isBlank()) doc.id else user.uid,
                             isOnDuty = explicitOnDuty,
                             hasCameraPermission = hasCam,
-                            hasMicPermission = hasMic
+                            hasMicPermission = hasMic,
+                            profilePhotoBase64 = photoB64
                         )
                     }
                 }
@@ -933,6 +959,7 @@ class PoliceRepository(
                 "senderRole" to if (chatMessage.senderRole in listOf("OIC", "ADMIN_BRANCH", "OFFICER")) chatMessage.senderRole else "OFFICER",
                 "senderRank" to chatMessage.senderRank.trim().take(80),
                 "senderBadge" to chatMessage.senderBadge.trim().take(40),
+                "senderPhotoBase64" to chatMessage.senderPhotoBase64.take(150_000),
                 "message" to cleanText,
                 "messageType" to "TEXT",
                 "attachmentName" to "",
@@ -1020,6 +1047,7 @@ class PoliceRepository(
                 "senderRole" to if (chatMessage.senderRole in listOf("OIC", "ADMIN_BRANCH", "OFFICER")) chatMessage.senderRole else "OFFICER",
                 "senderRank" to chatMessage.senderRank.trim().take(80),
                 "senderBadge" to chatMessage.senderBadge.trim().take(40),
+                "senderPhotoBase64" to chatMessage.senderPhotoBase64.take(150_000),
                 "message" to chatMessage.message.trim().take(1000),
                 "messageType" to msgType,
                 "attachmentName" to safeName.take(200),
@@ -1224,6 +1252,7 @@ class PoliceRepository(
                 "senderRole" to if (alert.senderRole in listOf("OIC", "OFFICER", "ADMIN_BRANCH")) alert.senderRole else "OFFICER",
                 "senderPhone" to alert.senderPhone.trim(),
                 "oicStationCode" to alert.oicStationCode.trim().uppercase(),
+                "senderPhotoBase64" to alert.senderPhotoBase64.take(150_000),
                 "message" to cleanMsg,
                 "lat" to alert.lat,
                 "lng" to alert.lng,
@@ -1295,7 +1324,8 @@ class PoliceRepository(
         targetType: String,
         targetStationCode: String = "",
         targetUid: String = "",
-        priority: String = "NORMAL"
+        priority: String = "NORMAL",
+        senderPhotoBase64: String = ""
     ): Result<Unit> {
         val uid = requireUserId()
         if (uid.isBlank()) {
@@ -1313,6 +1343,7 @@ class PoliceRepository(
                 "message" to cleanMsg,
                 "senderUid" to uid,
                 "senderName" to senderName.trim().take(100),
+                "senderPhotoBase64" to senderPhotoBase64.take(150_000),
                 "senderRole" to if (senderRole in listOf("OIC", "OFFICER", "ADMIN_BRANCH")) senderRole else "OFFICER",
                 "targetType" to targetType,
                 "targetStationCode" to targetStationCode.trim().uppercase(),
@@ -1876,7 +1907,8 @@ class PoliceRepository(
         sessionId: String,
         lensFacing: String? = null,
         requestedAudio: Boolean? = null,
-        status: String? = null
+        status: String? = null,
+        lowDataMode: Boolean? = null
     ) {
         if (sessionId.isBlank()) return
         try {
@@ -1884,6 +1916,7 @@ class PoliceRepository(
             if (lensFacing != null) updates["lensFacing"] = lensFacing
             if (requestedAudio != null) updates["requestedAudio"] = requestedAudio
             if (status != null) updates["status"] = status
+            if (lowDataMode != null) updates["lowDataMode"] = lowDataMode
             db.collection("live_monitors").document(sessionId).update(updates).await()
         } catch (e: CancellationException) {
             throw e
@@ -1968,5 +2001,1012 @@ class PoliceRepository(
                 Log.w("PoliceRepository", "Error observing audio chunks", e)
                 emit(emptyList())
             }
+    }
+
+    // --- Private 1-to-1 Station Chats (<10 MB Attachments & 48h Auto-Delete) ---
+
+    fun observePrivateThreads(uid: String): Flow<List<PrivateChatThread>> {
+        if (uid.isBlank()) return flowOf(emptyList())
+        return db.collection("private_chats")
+            .whereArrayContains("participants", uid)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(PrivateChatThread::class.java)
+                    .sortedByDescending { it.lastMessageAtMs.takeIf { ts -> ts > 0L } ?: it.updatedAtMs }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing private threads", e)
+                emit(emptyList())
+            }
+    }
+
+    fun observePrivateMessages(threadId: String, myUid: String): Flow<List<PrivateChatMessage>> {
+        if (threadId.isBlank() || myUid.isBlank()) return flowOf(emptyList())
+        return db.collection("private_chats").document(threadId)
+            .collection("messages")
+            .whereArrayContains("participants", myUid)
+            .snapshots()
+            .map { snap ->
+                val nowMs = System.currentTimeMillis()
+                snap.toObjects(PrivateChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .filter { msg ->
+                        !ChatAttachmentUtils.isExpired(
+                            createdAtMs = msg.effectiveTimestampMs(),
+                            expiresAtMs = msg.expiresAtMs,
+                            nowMs = nowMs
+                        )
+                    }
+                    .sortedBy { it.effectiveTimestampMs() }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing private messages", e)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun sendPrivateTextMessage(msg: PrivateChatMessage): Result<Unit> {
+        val uid = requireUserId()
+        if (uid.isBlank()) return Result.failure(IllegalStateException("පුරනය වී සිටිය යුතුය."))
+        val recipientUid = msg.recipientUid.trim()
+        val cleanStation = msg.oicStationCode.trim().uppercase().take(64)
+        val cleanText = msg.message.trim().take(1000)
+        if (recipientUid.isBlank() || recipientUid == uid || cleanStation.isBlank()) {
+            return Result.failure(IllegalArgumentException("වලංගු ලබන්නෙකු නොමැත."))
+        }
+        if (cleanText.isBlank()) {
+            return Result.failure(IllegalArgumentException("පණිවිඩයක් ඇතුළත් කරන්න."))
+        }
+
+        val threadId = PrivateChatMessage.buildThreadId(uid, recipientUid)
+        val participants = listOf(uid, recipientUid).sorted()
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = ChatAttachmentUtils.computeExpiresAtMs(nowMs)
+        return try {
+            val threadRef = db.collection("private_chats").document(threadId)
+            val msgRef = threadRef.collection("messages").document()
+            val msgPayload = mapOf(
+                "threadId" to threadId,
+                "participants" to participants,
+                "oicStationCode" to cleanStation,
+                "senderUid" to uid,
+                "senderName" to msg.senderName.trim().take(120).ifBlank { "නිලධාරී" },
+                "senderRole" to if (msg.senderRole in listOf("OIC", "ADMIN_BRANCH", "OFFICER")) msg.senderRole else "OFFICER",
+                "senderRank" to msg.senderRank.trim().take(80),
+                "senderBadge" to msg.senderBadge.trim().take(40),
+                "senderPhotoBase64" to msg.senderPhotoBase64.take(150_000),
+                "recipientUid" to recipientUid,
+                "message" to cleanText,
+                "messageType" to "TEXT",
+                "attachmentName" to "",
+                "attachmentMimeType" to "",
+                "attachmentSizeBytes" to 0L,
+                "attachmentDurationMs" to 0L,
+                "attachmentChunkCount" to 0,
+                "expiresAtMs" to expiresAtMs,
+                "createdAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            val threadPayload = mapOf(
+                "threadId" to threadId,
+                "participants" to participants,
+                "oicStationCode" to cleanStation,
+                "lastMessage" to cleanText,
+                "lastSenderUid" to uid,
+                "lastSenderName" to msg.senderName.trim().take(120).ifBlank { "නිලධාරී" },
+                "lastMessageAtMs" to nowMs,
+                "updatedAtMs" to nowMs
+            )
+            withTimeout(12_000L) {
+                threadRef.set(threadPayload).await()
+                msgRef.set(msgPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed sending private message", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendPrivateWithAttachment(
+        msg: PrivateChatMessage,
+        fileBytes: ByteArray,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> {
+        val uid = requireUserId()
+        if (uid.isBlank()) return Result.failure(IllegalStateException("පුරනය වී සිටිය යුතුය."))
+        val recipientUid = msg.recipientUid.trim()
+        val cleanStation = msg.oicStationCode.trim().uppercase().take(64)
+        if (recipientUid.isBlank() || recipientUid == uid || cleanStation.isBlank()) {
+            return Result.failure(IllegalArgumentException("වලංගු ලබන්නෙකු නොමැත."))
+        }
+        val sizeBytes = fileBytes.size.toLong()
+        if (!ChatAttachmentUtils.isWithinSizeLimit(sizeBytes)) {
+            return Result.failure(
+                IllegalArgumentException("ගොනුව 10 MB ට වඩා අඩු විය යුතුය (${ChatAttachmentUtils.formatFileSize(sizeBytes)}).")
+            )
+        }
+        val rawChunks = ChatAttachmentUtils.splitByteArray(fileBytes, ChatAttachmentUtils.CHUNK_RAW_BYTES)
+        if (rawChunks.isEmpty() || rawChunks.size > ChatAttachmentUtils.MAX_CHUNK_COUNT) {
+            return Result.failure(IllegalArgumentException("ගොනු ප්‍රමාණය අනුමත සීමාව ඉක්මවයි (Max 10 MB)."))
+        }
+
+        val threadId = PrivateChatMessage.buildThreadId(uid, recipientUid)
+        val participants = listOf(uid, recipientUid).sorted()
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = ChatAttachmentUtils.computeExpiresAtMs(nowMs)
+        val safeName = ChatAttachmentUtils.sanitizeFileName(msg.attachmentName, "file_${nowMs}")
+        val msgType = msg.messageType.takeIf { it in listOf("AUDIO", "IMAGE", "PDF", "FILE") }
+            ?: ChatAttachmentUtils.inferMessageType(msg.attachmentMimeType, safeName)
+
+        val threadRef = db.collection("private_chats").document(threadId)
+        val msgRef = threadRef.collection("messages").document()
+        return try {
+            onProgress(0.05f)
+            rawChunks.forEachIndexed { idx, bytesSlice ->
+                val encoded = Base64.encodeToString(bytesSlice, Base64.NO_WRAP)
+                val chunkPayload = mapOf(
+                    "chunkIndex" to idx,
+                    "participants" to participants,
+                    "oicStationCode" to cleanStation,
+                    "senderUid" to uid,
+                    "expiresAtMs" to expiresAtMs,
+                    "data" to encoded
+                )
+                withTimeout(25_000L) {
+                    msgRef.collection("chunks").document(idx.toString().padStart(4, '0')).set(chunkPayload).await()
+                }
+                onProgress(((idx + 1).toFloat() / rawChunks.size) * 0.9f)
+            }
+
+            val summaryText = msg.message.trim().ifBlank {
+                when (msgType) {
+                    "AUDIO" -> "🎤 හඬ පණිවිඩය"
+                    "IMAGE" -> "🖼 $safeName"
+                    "PDF" -> "📄 $safeName"
+                    else -> "📎 $safeName"
+                }
+            }.take(1000)
+
+            val parentPayload = mapOf(
+                "threadId" to threadId,
+                "participants" to participants,
+                "oicStationCode" to cleanStation,
+                "senderUid" to uid,
+                "senderName" to msg.senderName.trim().take(120).ifBlank { "නිලධාරී" },
+                "senderRole" to if (msg.senderRole in listOf("OIC", "ADMIN_BRANCH", "OFFICER")) msg.senderRole else "OFFICER",
+                "senderRank" to msg.senderRank.trim().take(80),
+                "senderBadge" to msg.senderBadge.trim().take(40),
+                "senderPhotoBase64" to msg.senderPhotoBase64.take(150_000),
+                "recipientUid" to recipientUid,
+                "message" to summaryText,
+                "messageType" to msgType,
+                "attachmentName" to safeName.take(200),
+                "attachmentMimeType" to msg.attachmentMimeType.trim().take(120),
+                "attachmentSizeBytes" to sizeBytes,
+                "attachmentDurationMs" to msg.attachmentDurationMs.coerceAtLeast(0L),
+                "attachmentChunkCount" to rawChunks.size,
+                "expiresAtMs" to expiresAtMs,
+                "createdAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            val threadPayload = mapOf(
+                "threadId" to threadId,
+                "participants" to participants,
+                "oicStationCode" to cleanStation,
+                "lastMessage" to summaryText,
+                "lastSenderUid" to uid,
+                "lastSenderName" to msg.senderName.trim().take(120).ifBlank { "නිලධාරී" },
+                "lastMessageAtMs" to nowMs,
+                "updatedAtMs" to nowMs
+            )
+            withTimeout(15_000L) {
+                threadRef.set(threadPayload).await()
+                msgRef.set(parentPayload).await()
+            }
+            onProgress(1f)
+            Result.success(msgRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed uploading private attachment", e)
+            try {
+                for (idx in rawChunks.indices) {
+                    msgRef.collection("chunks").document(idx.toString().padStart(4, '0')).delete()
+                }
+            } catch (_: Exception) {
+            }
+            Result.failure(e)
+        }
+    }
+
+    suspend fun downloadPrivateAttachmentToCache(
+        context: Context,
+        message: PrivateChatMessage
+    ): Result<File> = withContext(Dispatchers.IO) {
+        if (message.id.isBlank() || message.threadId.isBlank() || !message.hasAttachment()) {
+            return@withContext Result.failure(IllegalArgumentException("ඇමුණුමක් නොමැත."))
+        }
+        val nowMs = System.currentTimeMillis()
+        if (ChatAttachmentUtils.isExpired(message.effectiveTimestampMs(), message.expiresAtMs, nowMs)) {
+            return@withContext Result.failure(IllegalStateException("මෙම ගොනුව දින 2 කට පසු ස්වයංක්‍රීයව ඉවත් වී ඇත."))
+        }
+        val mapped = message.toStationChatMessageForCache()
+        getCachedChatAttachmentFile(context, mapped)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+        val uid = requireUserId()
+        if (uid.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("ගොනුව විවෘත කිරීමට පුරනය වී සිටිය යුතුය."))
+        }
+
+        try {
+            val mediaDir = File(context.cacheDir, "station_chat_media").apply { mkdirs() }
+            val safeName = ChatAttachmentUtils.sanitizeFileName(mapped.attachmentName, "${mapped.id}.bin")
+            val target = File(mediaDir, "${mapped.id}_$safeName")
+            val temp = File(mediaDir, "${mapped.id}_$safeName.tmp")
+
+            val chunksSnap = withTimeout(35_000L) {
+                db.collection("private_chats").document(message.threadId)
+                    .collection("messages").document(message.id)
+                    .collection("chunks")
+                    .whereArrayContains("participants", uid)
+                    .get()
+                    .await()
+            }
+            if (chunksSnap.isEmpty) {
+                return@withContext Result.failure(IllegalStateException("ගොනුව Cloud වෙතින් හමු නොවීය."))
+            }
+            val sortedDocs = chunksSnap.documents.sortedBy { it.getLong("chunkIndex") ?: 0L }
+            FileOutputStream(temp).use { fos ->
+                for (doc in sortedDocs) {
+                    val b64 = doc.getString("data") ?: continue
+                    fos.write(Base64.decode(b64, Base64.DEFAULT))
+                }
+                fos.flush()
+            }
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            target.setLastModified(message.effectiveTimestampMs().takeIf { it > 0L } ?: nowMs)
+            Result.success(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed downloading private attachment", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pruneExpiredPrivateChats(
+        context: Context,
+        myUid: String
+    ) = withContext(Dispatchers.IO) {
+        if (myUid.isBlank()) return@withContext
+        val nowMs = System.currentTimeMillis()
+        try {
+            val threadsSnap = db.collection("private_chats")
+                .whereArrayContains("participants", myUid)
+                .get()
+                .await()
+            val mediaDir = File(context.cacheDir, "station_chat_media")
+            for (threadDoc in threadsSnap.documents) {
+                val msgsSnap = threadDoc.reference.collection("messages")
+                    .whereArrayContains("participants", myUid)
+                    .get()
+                    .await()
+                for (doc in msgsSnap.documents) {
+                    val createdAtTs = doc.getTimestamp("createdAt")?.toDate()?.time
+                    val createdAtMs = createdAtTs ?: (doc.getLong("createdAtMs") ?: 0L)
+                    val expiresAtMs = doc.getLong("expiresAtMs") ?: 0L
+                    if (ChatAttachmentUtils.isExpired(createdAtMs, expiresAtMs, nowMs)) {
+                        try {
+                            val chunks = doc.reference.collection("chunks")
+                                .whereArrayContains("participants", myUid)
+                                .get()
+                                .await()
+                            if (!chunks.isEmpty) {
+                                chunks.documents.chunked(350).forEach { grp ->
+                                    val batch = db.batch()
+                                    grp.forEach { batch.delete(it.reference) }
+                                    batch.commit().await()
+                                }
+                            }
+                            doc.reference.delete().await()
+                            if (mediaDir.exists()) {
+                                val prefix = "priv_${threadDoc.id}_${doc.id}_"
+                                mediaDir.listFiles { f -> f.name.startsWith(prefix) }?.forEach { it.delete() }
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Error pruning expired private chats", e)
+        }
+    }
+
+    // --- Group & Private Station Voice/Video Calls ---
+
+    suspend fun startStationCall(
+        initiator: AppUser,
+        stationUsers: List<AppUser>,
+        callScope: String,
+        callType: String,
+        targetUser: AppUser? = null,
+        lowDataMode: Boolean = false
+    ): Result<StationCallSession> {
+        val uid = requireUserId().ifBlank { initiator.uid }
+        val cleanStation = initiator.oicStationCode?.trim()?.uppercase().orEmpty()
+        if (uid.isBlank() || cleanStation.isBlank()) {
+            return Result.failure(IllegalArgumentException("වලංගු ස්ථාන කේතයක් නොමැත."))
+        }
+        val cleanScope = if (callScope == "PRIVATE" && targetUser != null) "PRIVATE" else "GROUP"
+        val cleanType = if (callType == "AUDIO") "AUDIO" else "VIDEO"
+        val participantUids = if (cleanScope == "PRIVATE" && targetUser != null) {
+            listOf(uid, targetUser.uid).distinct().take(200)
+        } else {
+            (listOf(uid) + stationUsers.map { it.uid }).filter { it.isNotBlank() }.distinct().take(200)
+        }
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = nowMs + 60 * 60_000L
+        val docRef = db.collection("station_calls").document()
+        val session = StationCallSession(
+            id = docRef.id,
+            callId = docRef.id,
+            oicStationCode = cleanStation,
+            callScope = cleanScope,
+            callType = cleanType,
+            initiatorUid = uid,
+            initiatorName = initiator.displayName.ifBlank { initiator.email }.take(120),
+            initiatorRole = if (initiator.role in listOf("OIC", "ADMIN_BRANCH", "OFFICER")) initiator.role else "OFFICER",
+            initiatorPhotoBase64 = initiator.profilePhotoBase64.take(150_000),
+            targetUid = targetUser?.uid ?: "",
+            participantUids = participantUids,
+            activeMemberUids = listOf(uid),
+            status = "RINGING",
+            lowDataMode = lowDataMode,
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs,
+            expiresAtMs = expiresAtMs
+        )
+        return try {
+            val callPayload = mapOf(
+                "callId" to session.callId,
+                "oicStationCode" to session.oicStationCode,
+                "callScope" to session.callScope,
+                "callType" to session.callType,
+                "initiatorUid" to session.initiatorUid,
+                "initiatorName" to session.initiatorName,
+                "initiatorRole" to session.initiatorRole,
+                "initiatorPhotoBase64" to session.initiatorPhotoBase64,
+                "targetUid" to session.targetUid,
+                "participantUids" to session.participantUids,
+                "activeMemberUids" to session.activeMemberUids,
+                "status" to session.status,
+                "lowDataMode" to session.lowDataMode,
+                "createdAtMs" to nowMs,
+                "updatedAtMs" to nowMs,
+                "expiresAtMs" to expiresAtMs,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            val meParticipantPayload = mapOf(
+                "uid" to uid,
+                "oicStationCode" to cleanStation,
+                "displayName" to session.initiatorName,
+                "role" to session.initiatorRole,
+                "rank" to initiator.rank,
+                "badgeNumber" to initiator.badgeNumber,
+                "photoBase64" to initiator.profilePhotoBase64.take(150_000),
+                "state" to "JOINED",
+                "isMuted" to false,
+                "isCameraOn" to (cleanType == "VIDEO"),
+                "updatedAtMs" to nowMs
+            )
+            val batch = db.batch()
+            batch.set(docRef, callPayload)
+            batch.set(docRef.collection("participants").document(uid), meParticipantPayload)
+            batch.commit().await()
+            Result.success(session)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed starting station call", e)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStationCalls(oicStationCode: String): Flow<List<StationCallSession>> {
+        val cleanStation = oicStationCode.trim().uppercase().take(64)
+        if (cleanStation.isBlank()) return flowOf(emptyList())
+        return db.collection("station_calls")
+            .whereEqualTo("oicStationCode", cleanStation)
+            .snapshots()
+            .map { snap ->
+                val nowMs = System.currentTimeMillis()
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(StationCallSession::class.java)?.let { c ->
+                        val lowData = doc.getBoolean("lowDataMode") ?: c.lowDataMode
+                        c.copy(
+                            id = doc.id,
+                            callId = c.callId.ifBlank { doc.id },
+                            lowDataMode = lowData
+                        )
+                    }
+                }.filter {
+                    it.status != "ENDED" && (it.expiresAtMs == 0L || it.expiresAtMs > nowMs)
+                }.sortedByDescending { it.createdAtMs }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing station calls", e)
+                emit(emptyList())
+            }
+    }
+
+    fun observeCallParticipants(callId: String, oicStationCode: String): Flow<List<StationCallParticipant>> {
+        val cleanStation = oicStationCode.trim().uppercase().take(64)
+        if (callId.isBlank() || cleanStation.isBlank()) return flowOf(emptyList())
+        return db.collection("station_calls").document(callId)
+            .collection("participants")
+            .whereEqualTo("oicStationCode", cleanStation)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(StationCallParticipant::class.java)?.let { p ->
+                        p.copy(
+                            id = doc.id,
+                            uid = p.uid.ifBlank { doc.id },
+                            isMuted = doc.getBoolean("isMuted") ?: p.isMuted,
+                            isCameraOn = doc.getBoolean("isCameraOn") ?: p.isCameraOn
+                        )
+                    }
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing call participants", e)
+                emit(emptyList())
+            }
+    }
+
+    fun observeCallVideoSlots(callId: String, oicStationCode: String): Flow<List<CallVideoFrame>> {
+        val cleanStation = oicStationCode.trim().uppercase().take(64)
+        if (callId.isBlank() || cleanStation.isBlank()) return flowOf(emptyList())
+        return db.collection("station_calls").document(callId)
+            .collection("video_slots")
+            .whereEqualTo("oicStationCode", cleanStation)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(CallVideoFrame::class.java)?.let { f ->
+                        f.copy(uid = f.uid.ifBlank { doc.id })
+                    }
+                }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing call video slots", e)
+                emit(emptyList())
+            }
+    }
+
+    fun observeCallAudioSlots(callId: String, oicStationCode: String): Flow<List<CallAudioChunk>> {
+        val cleanStation = oicStationCode.trim().uppercase().take(64)
+        if (callId.isBlank() || cleanStation.isBlank()) return flowOf(emptyList())
+        return db.collection("station_calls").document(callId)
+            .collection("audio_slots")
+            .whereEqualTo("oicStationCode", cleanStation)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { it.toObject(CallAudioChunk::class.java) }
+                    .sortedBy { it.seq }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing call audio slots", e)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun joinOrUpdateCallParticipant(
+        callId: String,
+        user: AppUser,
+        state: String,
+        isMuted: Boolean,
+        isCameraOn: Boolean
+    ) {
+        val uid = requireUserId().ifBlank { user.uid }
+        val cleanStation = user.oicStationCode?.trim()?.uppercase().orEmpty()
+        if (callId.isBlank() || uid.isBlank() || cleanStation.isBlank()) return
+        val nowMs = System.currentTimeMillis()
+        val callRef = db.collection("station_calls").document(callId)
+        val partRef = callRef.collection("participants").document(uid)
+        val partPayload = mapOf(
+            "uid" to uid,
+            "oicStationCode" to cleanStation,
+            "displayName" to user.displayName.ifBlank { user.email }.take(120),
+            "role" to if (user.role in listOf("OIC", "ADMIN_BRANCH", "OFFICER")) user.role else "OFFICER",
+            "rank" to user.rank,
+            "badgeNumber" to user.badgeNumber,
+            "photoBase64" to user.profilePhotoBase64.take(150_000),
+            "state" to state,
+            "isMuted" to isMuted,
+            "isCameraOn" to isCameraOn,
+            "updatedAtMs" to nowMs
+        )
+        try {
+            partRef.set(partPayload).await()
+            db.runTransaction { tx ->
+                val snap = tx.get(callRef)
+                if (!snap.exists()) return@runTransaction null
+                val currentMembers = (snap.get("activeMemberUids") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.toMutableList() ?: mutableListOf()
+                val curStatus = snap.getString("status") ?: "RINGING"
+                if (curStatus == "ENDED") return@runTransaction null
+
+                when (state) {
+                    "JOINED" -> {
+                        if (uid !in currentMembers) currentMembers.add(uid)
+                        val nextStatus = if (currentMembers.size >= 2) "ACTIVE" else curStatus
+                        tx.update(
+                            callRef,
+                            mapOf(
+                                "activeMemberUids" to currentMembers.take(200),
+                                "status" to nextStatus,
+                                "updatedAtMs" to nowMs
+                            )
+                        )
+                    }
+                    "DECLINED", "LEFT" -> {
+                        currentMembers.removeAll { it == uid }
+                        val scope = snap.getString("callScope") ?: "GROUP"
+                        val shouldEnd = if (scope == "PRIVATE") true else currentMembers.isEmpty()
+                        tx.update(
+                            callRef,
+                            mapOf(
+                                "activeMemberUids" to currentMembers.take(200),
+                                "status" to if (shouldEnd) "ENDED" else curStatus,
+                                "updatedAtMs" to nowMs
+                            )
+                        )
+                    }
+                }
+                null
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed updating call participant state", e)
+        }
+    }
+
+    suspend fun setStationCallLowDataMode(callId: String, lowDataMode: Boolean) {
+        if (callId.isBlank()) return
+        try {
+            db.collection("station_calls").document(callId).update(
+                mapOf(
+                    "lowDataMode" to lowDataMode,
+                    "updatedAtMs" to System.currentTimeMillis()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed toggling low data mode on call", e)
+        }
+    }
+
+    suspend fun uploadCallVideoFrame(
+        callId: String,
+        uid: String,
+        oicStationCode: String,
+        seq: Long,
+        jpegBase64: String,
+        width: Int,
+        height: Int
+    ) {
+        val cleanStation = oicStationCode.trim().uppercase()
+        if (callId.isBlank() || uid.isBlank() || cleanStation.isBlank()) return
+        try {
+            val payload = mapOf(
+                "uid" to uid,
+                "oicStationCode" to cleanStation,
+                "seq" to seq,
+                "jpegBase64" to jpegBase64,
+                "width" to width,
+                "height" to height,
+                "timestampMs" to System.currentTimeMillis()
+            )
+            db.collection("station_calls").document(callId)
+                .collection("video_slots").document(uid)
+                .set(payload)
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun uploadCallAudioChunk(
+        callId: String,
+        uid: String,
+        oicStationCode: String,
+        slotIndex: Int,
+        seq: Long,
+        adpcmBase64: String,
+        sampleRate: Int,
+        sampleCount: Int
+    ) {
+        val cleanStation = oicStationCode.trim().uppercase()
+        if (callId.isBlank() || uid.isBlank() || cleanStation.isBlank()) return
+        try {
+            val payload = mapOf(
+                "uid" to uid,
+                "oicStationCode" to cleanStation,
+                "slotIndex" to slotIndex,
+                "seq" to seq,
+                "adpcmBase64" to adpcmBase64,
+                "sampleRate" to sampleRate,
+                "sampleCount" to sampleCount,
+                "timestampMs" to System.currentTimeMillis()
+            )
+            val safeUidPrefix = uid.take(24)
+            db.collection("station_calls").document(callId)
+                .collection("audio_slots").document("${safeUidPrefix}_$slotIndex")
+                .set(payload)
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun endStationCall(callId: String, oicStationCode: String) {
+        if (callId.isBlank()) return
+        val cleanStation = oicStationCode.trim().uppercase()
+        try {
+            val callRef = db.collection("station_calls").document(callId)
+            callRef.update(
+                mapOf(
+                    "status" to "ENDED",
+                    "activeMemberUids" to emptyList<String>(),
+                    "updatedAtMs" to System.currentTimeMillis()
+                )
+            ).await()
+            if (cleanStation.isNotBlank()) {
+                try {
+                    val vDocs = callRef.collection("video_slots")
+                        .whereEqualTo("oicStationCode", cleanStation)
+                        .get()
+                        .await()
+                    vDocs.documents.forEach { it.reference.delete() }
+                    val aDocs = callRef.collection("audio_slots")
+                        .whereEqualTo("oicStationCode", cleanStation)
+                        .get()
+                        .await()
+                    aDocs.documents.forEach { it.reference.delete() }
+                } catch (_: Exception) {
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed ending station call", e)
+        }
+    }
+
+    // --- Station Warrants & Important Notices Board (Real-Time) ---
+
+    fun observeStationBulletins(oicStationCode: String): Flow<List<StationBulletin>> {
+        val cleanStation = oicStationCode.trim().uppercase().take(64)
+        if (cleanStation.isBlank() || requireUserId().isBlank()) return flowOf(emptyList())
+        return db.collection("station_bulletins")
+            .whereEqualTo("oicStationCode", cleanStation)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(StationBulletin::class.java)?.copy(id = doc.id)
+                }.sortedByDescending { it.effectiveTimestampMs() }
+            }
+            .catch { e ->
+                Log.w("PoliceRepository", "Error observing station_bulletins", e)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun publishStationBulletin(
+        bulletin: StationBulletin,
+        fileBytes: ByteArray? = null,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> {
+        val uid = requireUserId()
+        if (uid.isBlank()) {
+            return Result.failure(IllegalStateException("ප්‍රකාශයට පත් කිරීමට පුරනය වී සිටිය යුතුය."))
+        }
+        val cleanStation = bulletin.oicStationCode.trim().uppercase().take(64)
+        if (cleanStation.isBlank()) {
+            return Result.failure(IllegalArgumentException("ඔබගේ පොලිස් ස්ථාන කේතය හමු නොවීය."))
+        }
+        val cleanTitle = bulletin.title.trim().take(160)
+        if (cleanTitle.isBlank()) {
+            return Result.failure(IllegalArgumentException("මාතෘකාව ඇතුළත් කරන්න."))
+        }
+
+        val bulletinRef = db.collection("station_bulletins").document()
+        val nowMs = System.currentTimeMillis()
+        var uploadedChunkCount = 0
+        var sizeBytes = 0L
+        var safeAttachmentName = ""
+        var resolvedType = "NONE"
+        var safeMime = ""
+
+        return try {
+            if (fileBytes != null && fileBytes.isNotEmpty()) {
+                sizeBytes = fileBytes.size.toLong()
+                if (!ChatAttachmentUtils.isWithinSizeLimit(sizeBytes)) {
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "ගොනුව 10 MB ට වඩා අඩු විය යුතුය (${ChatAttachmentUtils.formatFileSize(sizeBytes)})."
+                        )
+                    )
+                }
+                val rawChunks = ChatAttachmentUtils.splitByteArray(fileBytes, ChatAttachmentUtils.CHUNK_RAW_BYTES)
+                if (rawChunks.isEmpty() || rawChunks.size > ChatAttachmentUtils.MAX_CHUNK_COUNT) {
+                    return Result.failure(IllegalArgumentException("ගොනු ප්‍රමාණය අනුමත සීමාව ඉක්මවයි (Max 10 MB)."))
+                }
+                safeAttachmentName = ChatAttachmentUtils.sanitizeFileName(bulletin.attachmentName, "notice_$nowMs")
+                safeMime = bulletin.attachmentMimeType.trim().take(120)
+                resolvedType = bulletin.attachmentType.takeIf { it in listOf("IMAGE", "PDF", "FILE") }
+                    ?: ChatAttachmentUtils.inferMessageType(safeMime, safeAttachmentName).let { inferred ->
+                        if (inferred in listOf("IMAGE", "PDF", "FILE")) inferred else "FILE"
+                    }
+
+                onProgress(0.05f)
+                rawChunks.forEachIndexed { idx, bytesSlice ->
+                    val encoded = Base64.encodeToString(bytesSlice, Base64.NO_WRAP)
+                    val chunkPayload = mapOf(
+                        "chunkIndex" to idx,
+                        "oicStationCode" to cleanStation,
+                        "senderUid" to uid,
+                        "data" to encoded
+                    )
+                    withTimeout(25_000L) {
+                        bulletinRef.collection("chunks")
+                            .document(idx.toString().padStart(4, '0'))
+                            .set(chunkPayload)
+                            .await()
+                    }
+                    onProgress(((idx + 1).toFloat() / rawChunks.size) * 0.9f)
+                }
+                uploadedChunkCount = rawChunks.size
+            }
+
+            val validCategory = bulletin.category.takeIf {
+                it in listOf(
+                    StationBulletin.CATEGORY_WARRANT,
+                    StationBulletin.CATEGORY_IMPORTANT_NOTICE,
+                    StationBulletin.CATEGORY_MISSING_WANTED,
+                    StationBulletin.CATEGORY_TRAFFIC_ORDER
+                )
+            } ?: StationBulletin.CATEGORY_IMPORTANT_NOTICE
+            val validPriority = if (bulletin.priority == "URGENT") "URGENT" else "NORMAL"
+            val validWarrantStatus = when {
+                validCategory == StationBulletin.CATEGORY_WARRANT ->
+                    bulletin.warrantStatus.takeIf { it in listOf("ACTIVE", "EXECUTED") } ?: "ACTIVE"
+                else -> "INFO"
+            }
+
+            val parentPayload = mapOf(
+                "oicStationCode" to cleanStation,
+                "category" to validCategory,
+                "title" to cleanTitle,
+                "referenceNumber" to bulletin.referenceNumber.trim().take(80),
+                "description" to bulletin.description.trim().take(1500),
+                "priority" to validPriority,
+                "warrantStatus" to validWarrantStatus,
+                "attachmentType" to resolvedType,
+                "attachmentName" to safeAttachmentName.take(200),
+                "attachmentMimeType" to safeMime,
+                "attachmentSizeBytes" to sizeBytes,
+                "attachmentChunkCount" to uploadedChunkCount,
+                "senderUid" to uid,
+                "senderName" to bulletin.senderName.trim().take(120).ifBlank { "නිලධාරී" },
+                "senderRole" to if (bulletin.senderRole in listOf("OIC", "ADMIN_BRANCH", "OFFICER")) bulletin.senderRole else "OFFICER",
+                "senderRank" to bulletin.senderRank.trim().take(80),
+                "senderBadge" to bulletin.senderBadge.trim().take(40),
+                "senderPhotoBase64" to bulletin.senderPhotoBase64.take(150_000),
+                "createdAtMs" to nowMs,
+                "updatedAtMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            withTimeout(15_000L) {
+                bulletinRef.set(parentPayload).await()
+            }
+            onProgress(1f)
+            Result.success(bulletinRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed publishing station bulletin", e)
+            try {
+                for (idx in 0 until uploadedChunkCount) {
+                    bulletinRef.collection("chunks").document(idx.toString().padStart(4, '0')).delete()
+                }
+            } catch (_: Exception) {
+            }
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateBulletinWarrantStatus(bulletinId: String, newStatus: String): Result<Unit> {
+        if (bulletinId.isBlank() || requireUserId().isBlank()) {
+            return Result.failure(IllegalArgumentException("වලංගු නොවන වරෙන්තු අංකයකි."))
+        }
+        val cleanStatus = if (newStatus == "EXECUTED") "EXECUTED" else "ACTIVE"
+        return try {
+            db.collection("station_bulletins").document(bulletinId)
+                .update(
+                    mapOf(
+                        "warrantStatus" to cleanStatus,
+                        "updatedAtMs" to System.currentTimeMillis()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed updating warrant status", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStationBulletin(bulletin: StationBulletin): Result<Unit> {
+        if (bulletin.id.isBlank() || requireUserId().isBlank()) return Result.success(Unit)
+        return try {
+            val ref = db.collection("station_bulletins").document(bulletin.id)
+            val cleanStation = bulletin.oicStationCode.trim().uppercase()
+            if (cleanStation.isNotBlank() && bulletin.attachmentChunkCount > 0) {
+                try {
+                    val chunks = ref.collection("chunks")
+                        .whereEqualTo("oicStationCode", cleanStation)
+                        .get()
+                        .await()
+                    chunks.documents.chunked(350).forEach { slice ->
+                        val batch = db.batch()
+                        slice.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed deleting station bulletin", e)
+            Result.failure(e)
+        }
+    }
+
+    fun getCachedBulletinAttachmentFile(context: Context, bulletin: StationBulletin): File? {
+        if (bulletin.id.isBlank() || !bulletin.hasAttachment()) return null
+        val dir = File(context.cacheDir, "station_bulletin_media")
+        val safeName = ChatAttachmentUtils.sanitizeFileName(bulletin.attachmentName, "${bulletin.id}.bin")
+        val target = File(dir, "${bulletin.id}_$safeName")
+        return if (target.exists() && target.length() > 0L &&
+            (bulletin.attachmentSizeBytes <= 0L || target.length() == bulletin.attachmentSizeBytes)
+        ) {
+            target
+        } else {
+            null
+        }
+    }
+
+    suspend fun downloadBulletinAttachmentToCache(
+        context: Context,
+        bulletin: StationBulletin
+    ): Result<File> = withContext(Dispatchers.IO) {
+        if (bulletin.id.isBlank() || !bulletin.hasAttachment()) {
+            return@withContext Result.failure(IllegalArgumentException("ඇමුණුමක් නොමැත."))
+        }
+        getCachedBulletinAttachmentFile(context, bulletin)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+        val uid = requireUserId()
+        if (uid.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("ගොනුව බැලීමට පුරනය වී සිටිය යුතුය."))
+        }
+        val cleanStation = bulletin.oicStationCode.trim().uppercase().take(64)
+        try {
+            val mediaDir = File(context.cacheDir, "station_bulletin_media").apply { mkdirs() }
+            val safeName = ChatAttachmentUtils.sanitizeFileName(bulletin.attachmentName, "${bulletin.id}.bin")
+            val target = File(mediaDir, "${bulletin.id}_$safeName")
+            val temp = File(mediaDir, "${bulletin.id}_$safeName.tmp")
+
+            val chunksRef = db.collection("station_bulletins")
+                .document(bulletin.id)
+                .collection("chunks")
+            val chunksQuery = if (cleanStation.isNotBlank()) {
+                chunksRef.whereEqualTo("oicStationCode", cleanStation)
+            } else {
+                chunksRef.whereEqualTo("senderUid", uid)
+            }
+            val chunksSnap = withTimeout(35_000L) {
+                chunksQuery.get().await()
+            }
+            if (chunksSnap.isEmpty) {
+                return@withContext Result.failure(IllegalStateException("ගොනුව Cloud වෙතින් හමු නොවීය."))
+            }
+            val sortedChunkDocs = chunksSnap.documents.sortedBy { it.getLong("chunkIndex") ?: 0L }
+            FileOutputStream(temp).use { fos ->
+                for (doc in sortedChunkDocs) {
+                    val b64 = doc.getString("data") ?: continue
+                    fos.write(Base64.decode(b64, Base64.DEFAULT))
+                }
+                fos.flush()
+            }
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            Result.success(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed downloading bulletin attachment", e)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStationVehicles(stationCode: String): Flow<List<String>> {
+        val cleanStation = stationCode.trim().uppercase().take(64)
+        if (cleanStation.isBlank() || requireUserId().isBlank()) return flowOf(emptyList())
+        return db.collection("station_vehicles").document(cleanStation)
+            .snapshots()
+            .map { doc ->
+                if (doc.exists()) {
+                    val list = doc.get("stationVehicles") as? List<*>
+                    list?.mapNotNull { it?.toString()?.trim()?.uppercase() }?.filter { it.isNotBlank() }?.distinct()?.sorted() ?: emptyList()
+                } else {
+                    emptyList()
+                }
+            }
+            .catch { e ->
+                Log.w("PoliceRepository", "Error observing station vehicles", e)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun saveStationVehicles(stationCode: String, vehicles: List<String>): Result<Unit> {
+        val uid = requireUserId()
+        val cleanStation = stationCode.trim().uppercase().take(64)
+        if (uid.isBlank() || cleanStation.isBlank()) {
+            return Result.failure(IllegalStateException("User must be signed in with station code."))
+        }
+        return try {
+            val cleanVehicles = vehicles.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().sorted()
+            val payload = mapOf(
+                "oicStationCode" to cleanStation,
+                "stationVehicles" to cleanVehicles,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("station_vehicles").document(cleanStation).set(payload).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed to save station vehicles", e)
+            Result.failure(e)
+        }
     }
 }

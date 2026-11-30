@@ -20,6 +20,7 @@ data class LiveMonitorSession(
     val cameraActive: Boolean = false,
     val micActive: Boolean = false,
     val lensFacing: String = "BACK", // "BACK", "FRONT"
+    val lowDataMode: Boolean = false,
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
     val expiresAtMs: Long = 0L,

@@ -1,5 +1,8 @@
 package com.example.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +37,8 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.LightMode
@@ -44,6 +49,8 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -80,7 +87,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -107,7 +117,9 @@ fun DashboardScreen(
     onOpenMealDialog: (mealType: String) -> Unit,
     onViewPhoto: (path: String, title: String, compKb: Int, origKb: Int) -> Unit,
     onOpenMap: () -> Unit = {},
-    onOpenSos: () -> Unit = {}
+    onOpenSos: () -> Unit = {},
+    onOpenBulletins: () -> Unit = {},
+    onOpenFieldToolkit: () -> Unit = {}
 ) {
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
     val profile by viewModel.officerProfile.collectAsStateWithLifecycle()
@@ -123,6 +135,8 @@ fun DashboardScreen(
 
     val todayDutyHours by viewModel.todayDutyHoursFormatted.collectAsStateWithLifecycle()
     val monthlyDutyHours by viewModel.monthlyDutyHoursFormatted.collectAsStateWithLifecycle()
+    val liveShiftTimer by viewModel.liveShiftTimerFormatted.collectAsStateWithLifecycle()
+    val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
     val stationActiveReserveHolder by viewModel.stationActiveReserveHolder.collectAsStateWithLifecycle()
     val isCurrentOfficerReserveHolder = stationActiveReserveHolder?.officerUid == appUser?.uid
 
@@ -143,6 +157,13 @@ fun DashboardScreen(
 
     val context = LocalContext.current
     val isOnDuty = appUser?.isOnDuty ?: (latestShift?.type == "ON_DUTY")
+    val quickPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.updateOwnProfilePhoto(photoUri = uri, context = context)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -156,6 +177,13 @@ fun DashboardScreen(
         item {
             OfficerHeaderCard(
                 profile = profile,
+                photoBase64 = appUser?.profilePhotoBase64,
+                isOnDuty = isOnDuty,
+                onPickPhoto = {
+                    quickPhotoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
                 onEditProfile = onNavigateToProfile,
                 onSecretShieldTap = { registerSecretHeaderTap() }
             )
@@ -178,7 +206,7 @@ fun DashboardScreen(
                         title = "රාජකාරි",
                         subtitle = "Duty Logs",
                         icon = Icons.AutoMirrored.Filled.MenuBook,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = PoliceThemeColors.indigoAccent,
                         onClick = onNavigateToDuty,
                         modifier = Modifier.weight(1f)
                     )
@@ -186,7 +214,7 @@ fun DashboardScreen(
                         title = "ගමන් සටහන්",
                         subtitle = "Running Chart",
                         icon = Icons.Default.DirectionsCar,
-                        color = PoliceThemeColors.greenText,
+                        color = PoliceThemeColors.tealAccent,
                         onClick = onNavigateToRunningChart,
                         modifier = Modifier.weight(1f)
                     )
@@ -194,7 +222,7 @@ fun DashboardScreen(
                         title = "මෙස් ආහාර",
                         subtitle = "Mess Meals",
                         icon = Icons.Default.Restaurant,
-                        color = PoliceThemeColors.goldText,
+                        color = PoliceThemeColors.amberAccent,
                         onClick = onNavigateToMess,
                         modifier = Modifier.weight(1f)
                     )
@@ -202,7 +230,7 @@ fun DashboardScreen(
                         title = "සබඳතා",
                         subtitle = "Station & Dir",
                         icon = Icons.Default.Phone,
-                        color = PoliceThemeColors.blueText,
+                        color = PoliceThemeColors.coralAccent,
                         onClick = onNavigateToDirectory,
                         modifier = Modifier.weight(1f)
                     )
@@ -266,6 +294,104 @@ fun DashboardScreen(
                         fontSize = 13.sp,
                         maxLines = 1
                     )
+                }
+            }
+        }
+
+        // Warrants & Notices Board + Officer Field Toolkit Quick Row
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Card(
+                    onClick = onOpenBulletins,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.2.dp, Color(0xFFDC2626).copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dashboard_bulletins_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (unreadBulletinCount > 0) {
+                                    Badge(containerColor = Color(0xFFDC2626)) {
+                                        Text(unreadBulletinCount.toString(), color = Color.White, fontSize = 9.sp)
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Gavel,
+                                contentDescription = "Warrants and Notices",
+                                tint = Color(0xFFDC2626),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "වරෙන්තු / දැන්වීම්",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "PDF / ඡායාරූප පුවරුව",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Card(
+                    onClick = onOpenFieldToolkit,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.2.dp, PoliceThemeColors.tealAccent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dashboard_field_toolkit_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Handyman,
+                            contentDescription = "Field Toolkit",
+                            tint = PoliceThemeColors.tealAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "ක්ෂේත්‍ර මෙවලම්",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "නීති • පිරික්සුම් • 24h",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -449,7 +575,8 @@ fun DashboardScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Button(
                                 onClick = { onOpenDutyDialog("ON_DUTY") },
@@ -458,21 +585,40 @@ fun DashboardScreen(
                                     contentColor = Color.White
                                 ),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1.3f)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .heightIn(min = 44.dp)
                             ) {
                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("රාජකාරිය වාර්තා කරන්න", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "රාජකාරිය වාර්තා කරන්න",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             OutlinedButton(
                                 onClick = { isUpcomingScheduleDialogOpen = true },
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
                             ) {
                                 Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("ඉදිරි දින (${myDutyAssignments.size})", fontSize = 11.sp)
+                                Text(
+                                    text = "ඉදිරි දින (${myDutyAssignments.size})",
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -484,11 +630,20 @@ fun DashboardScreen(
                     onClick = { isUpcomingScheduleDialogOpen = true },
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, PoliceThemeColors.goldText.copy(alpha = 0.8f)),
-                    modifier = Modifier.fillMaxWidth()
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
                 ) {
                     Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = PoliceThemeColors.goldText, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("පාලන අංශයේ ඉදිරි දින රාජකාරි කාලසටහන (${myDutyAssignments.size}) බලන්න", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PoliceThemeColors.navyText)
+                    Text(
+                        text = "පාලන අංශයේ ඉදිරි දින රාජකාරි කාලසටහන (${myDutyAssignments.size}) බලන්න",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PoliceThemeColors.navyText,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
@@ -501,6 +656,7 @@ fun DashboardScreen(
                 isCurrentOfficerReserveHolder = isCurrentOfficerReserveHolder,
                 todayDutyHours = todayDutyHours,
                 monthlyDutyHours = monthlyDutyHours,
+                liveShiftTimer = liveShiftTimer,
                 onReportOnDuty = { onOpenDutyDialog("ON_DUTY") },
                 onReportExtraDuty = { onOpenDutyDialog("EXTRA_DUTY") },
                 onReportOffDuty = { onOpenDutyDialog("OFF_DUTY") },
@@ -756,6 +912,9 @@ private fun OfficerUpcomingDutiesDialog(
 @Composable
 fun OfficerHeaderCard(
     profile: OfficerProfile?,
+    photoBase64: String? = null,
+    isOnDuty: Boolean = false,
+    onPickPhoto: () -> Unit = {},
     onEditProfile: () -> Unit,
     onSecretShieldTap: () -> Unit = {}
 ) {
@@ -775,8 +934,9 @@ fun OfficerHeaderCard(
                 .background(
                     Brush.horizontalGradient(
                         colors = listOf(
-                            PoliceNavyPrimary.copy(alpha = 0.08f),
-                            BadgeGold.copy(alpha = 0.06f)
+                            PoliceThemeColors.indigoAccent.copy(alpha = 0.12f),
+                            PoliceThemeColors.tealAccent.copy(alpha = 0.08f),
+                            BadgeGold.copy(alpha = 0.09f)
                         )
                     )
                 )
@@ -787,32 +947,28 @@ fun OfficerHeaderCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val shieldInteraction = remember { MutableInteractionSource() }
-                // Badge Icon (Discreet 7-tap Stealth Trigger)
-                Box(
+                // Profile Avatar (tap to update photo) + Discreet 7-tap Stealth Trigger on card title
+                UserAvatar(
+                    photoBase64 = photoBase64,
+                    displayName = profile?.name?.ifBlank { "Officer" } ?: "Officer",
+                    size = 56.dp,
+                    borderColor = if (isOnDuty) DutyActiveGreen else BadgeGold,
+                    showEditBadge = true,
+                    onClick = onPickPhoto,
+                    modifier = Modifier.testTag("dashboard_profile_photo_btn")
+                )
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(
                     modifier = Modifier
-                        .size(52.dp)
-                        .background(
-                            Brush.linearGradient(listOf(PoliceNavyPrimary, BadgeGold)),
-                            CircleShape
-                        )
+                        .weight(1f)
                         .clickable(
                             interactionSource = shieldInteraction,
                             indication = null
                         ) { onSecretShieldTap() }
-                        .testTag("dashboard_secret_shield"),
-                    contentAlignment = Alignment.Center
+                        .testTag("dashboard_secret_shield")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "Police Shield",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
                     val name = profile?.name?.ifBlank { null } ?: "නිලධාරී නම ඇතුළත් කරන්න"
                     val rank = profile?.rank?.ifBlank { null } ?: "Police Officer"
                     val badge = profile?.badgeNumber?.ifBlank { null } ?: "ලියාපදිංචි අංකය"
@@ -860,6 +1016,7 @@ fun DutyStatusHeroCard(
     isCurrentOfficerReserveHolder: Boolean = false,
     todayDutyHours: String = "",
     monthlyDutyHours: String = "",
+    liveShiftTimer: String = "",
     onReportOnDuty: () -> Unit,
     onReportExtraDuty: () -> Unit,
     onReportOffDuty: () -> Unit,
@@ -925,32 +1082,64 @@ fun DutyStatusHeroCard(
                 }
             }
 
-            // Duty Hours Summary Indicator
-            if (todayDutyHours.isNotBlank()) {
+            // Duty Hours Summary Indicator (Real-Time)
+            if (todayDutyHours.isNotBlank() || liveShiftTimer.isNotBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "⏱️ අද කාලය: $todayDutyHours",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = PoliceThemeColors.greenText
-                        )
-                        if (monthlyDutyHours.isNotBlank()) {
+                        if (isOnDuty && liveShiftTimer.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "🔴 සජීවී මුර කාලය (Live Shift):",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PoliceThemeColors.greenText
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = DutyActiveGreen.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = liveShiftTimer,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = PoliceThemeColors.greenText,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "🗓️ මස: $monthlyDutyHours",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
+                                text = "⏱️ අද කාලය: $todayDutyHours",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PoliceThemeColors.greenText
                             )
+                            if (monthlyDutyHours.isNotBlank()) {
+                                Text(
+                                    text = "🗓️ මස: $monthlyDutyHours",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }
@@ -986,12 +1175,14 @@ fun DutyStatusHeroCard(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    val elapsed = System.currentTimeMillis() - latestDuty.timestamp
-                    Text(
-                        text = "ගතවූ කාලය: ${DateTimeUtils.formatDuration(elapsed)}",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (liveShiftTimer.isNotBlank()) {
+                        Text(
+                            text = "ගතවූ කාලය: $liveShiftTimer",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PoliceThemeColors.greenText
+                        )
+                    }
                 }
 
                 if (!latestDuty.photoPath.isNullOrBlank()) {
@@ -1088,8 +1279,10 @@ fun DutyStatusHeroCard(
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("hero_add_extra_duty_btn")
                 ) {
                     Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1097,7 +1290,8 @@ fun DutyStatusHeroCard(
                     Text(
                         text = "+ අමතර රාජකාරියක් / සිද්ධියක් එක් කරන්න (Extra Duty)",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
                     )
                 }
 
@@ -1111,14 +1305,17 @@ fun DutyStatusHeroCard(
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("hero_go_off_duty_btn")
                 ) {
                     Text(
                         text = "රාජකාරියෙන් බැහැරවීම සටහන් කරන්න (Go Off Duty)",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
                     )
                 }
             } else {
@@ -1145,8 +1342,10 @@ fun DutyStatusHeroCard(
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("hero_report_duty_btn")
                 ) {
                     Icon(imageVector = Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1154,7 +1353,8 @@ fun DutyStatusHeroCard(
                     Text(
                         text = "රාජකාරිය වාර්තා කරන්න (Report On Duty)",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
                     )
                 }
 
@@ -1163,8 +1363,10 @@ fun DutyStatusHeroCard(
                 OutlinedButton(
                     onClick = onReportExtraDuty,
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 46.dp)
                         .testTag("hero_report_extra_duty_btn")
                 ) {
                     Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1172,7 +1374,8 @@ fun DutyStatusHeroCard(
                     Text(
                         text = "+ අමතර රාජකාරියක් / සිද්ධියක් සටහන් කරන්න",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
                     )
                 }
             }

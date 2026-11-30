@@ -288,9 +288,15 @@ fun QrScannerDialog(
                             contentColor = Color.White
                         ),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(52.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 52.dp)
                     ) {
-                        Text("එක්වන්න", fontWeight = FontWeight.Bold)
+                        Text(
+                            "එක්වන්න",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }

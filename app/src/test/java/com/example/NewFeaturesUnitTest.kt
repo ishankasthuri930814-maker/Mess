@@ -281,4 +281,219 @@ class NewFeaturesUnitTest {
         )
         assertFalse(noMediaPerms.canEnterForeground)
     }
+
+    @Test
+    fun contactActionsHelper_normalizesWhatsAppNumbersAndBuildsUrls() {
+        assertEquals(
+            "94771234567",
+            com.example.util.ContactActionsHelper.normalizeWhatsAppDigits("077 123 4567")
+        )
+        assertEquals(
+            "94771234567",
+            com.example.util.ContactActionsHelper.normalizeWhatsAppDigits("+94 77-123-4567")
+        )
+        assertEquals(
+            "94771234567",
+            com.example.util.ContactActionsHelper.normalizeWhatsAppDigits("0094771234567")
+        )
+        assertEquals(
+            "94712345678",
+            com.example.util.ContactActionsHelper.normalizeWhatsAppDigits("712345678")
+        )
+        assertEquals(
+            "https://wa.me/94112421111",
+            com.example.util.ContactActionsHelper.buildWhatsAppUrl("011-2421111")
+        )
+        assertEquals("", com.example.util.ContactActionsHelper.normalizeWhatsAppDigits(""))
+        assertEquals("", com.example.util.ContactActionsHelper.normalizeWhatsAppDigits("123"))
+        assertEquals(null, com.example.util.ContactActionsHelper.buildWhatsAppUrl("abc"))
+    }
+
+    @Test
+    fun computeAdaptiveFontScale_scalesByWidthAndClampsSafely() {
+        val compactPhone = com.example.ui.theme.computeAdaptiveFontScale(320f, 1.0f)
+        val standardPhone = com.example.ui.theme.computeAdaptiveFontScale(380f, 1.0f)
+        val largePhone = com.example.ui.theme.computeAdaptiveFontScale(430f, 1.0f)
+        val tablet = com.example.ui.theme.computeAdaptiveFontScale(720f, 1.0f)
+
+        assertTrue(compactPhone < standardPhone)
+        assertTrue(standardPhone < largePhone)
+        assertTrue(largePhone < tablet)
+        assertTrue(compactPhone >= 0.95f)
+        assertTrue(com.example.ui.theme.computeAdaptiveFontScale(800f, 2.5f) <= 1.32f)
+    }
+
+    @Test
+    fun liveMediaCodecUtils_clampsHzSmoothsVoiceAndComputesAdaptiveVideoProfile() {
+        assertEquals(8_000, com.example.util.LiveMediaCodecUtils.clampAudioSampleRate(4_000))
+        assertEquals(24_000, com.example.util.LiveMediaCodecUtils.clampAudioSampleRate(24_000))
+        assertEquals(48_000, com.example.util.LiveMediaCodecUtils.clampAudioSampleRate(96_000))
+
+        val highSpeedProfile = com.example.util.LiveMediaCodecUtils.computeAdaptiveVideoProfile(
+            lowDataMode = false,
+            rttMs = 250L
+        )
+        val lowDataProfile = com.example.util.LiveMediaCodecUtils.computeAdaptiveVideoProfile(
+            lowDataMode = true,
+            rttMs = 1_200L
+        )
+        assertTrue(highSpeedProfile.maxDimensionPx > lowDataProfile.maxDimensionPx)
+        assertTrue(lowDataProfile.frameIntervalMs > highSpeedProfile.frameIntervalMs)
+
+        // DC bias + click taper removal in preprocessVoicePcm & smoothPcmChunkBoundaries
+        val raw = ShortArray(600) { i ->
+            val signal = (kotlin.math.sin(i * 2.0 * kotlin.math.PI * 500.0 / 24000.0) * 6000.0).toInt()
+            (signal + 1500).coerceIn(-32767, 32767).toShort()
+        }
+        val cleaned = com.example.util.LiveMediaCodecUtils.preprocessVoicePcm(raw, raw.size)
+        assertEquals(raw.size, cleaned.size)
+        assertEquals(0, cleaned[0].toInt())
+        assertEquals(0, cleaned[cleaned.lastIndex].toInt())
+
+        val smoothed = com.example.util.LiveMediaCodecUtils.smoothPcmChunkBoundaries(cleaned)
+        assertEquals(cleaned.size, smoothed.size)
+    }
+
+    @Test
+    fun privateChatMessage_buildThreadIdIsOrderIndependent() {
+        val threadAB = com.example.data.PrivateChatMessage.buildThreadId("uid_alpha", "uid_beta")
+        val threadBA = com.example.data.PrivateChatMessage.buildThreadId(" uid_beta ", " uid_alpha ")
+        assertEquals("uid_alpha__uid_beta", threadAB)
+        assertEquals(threadAB, threadBA)
+    }
+
+    @Test
+    fun dutyHoursCalculator_pairsCrossMidnightAndOngoingShiftsAccurately() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.NOVEMBER, 20, 22, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val day1Start = cal.timeInMillis // Nov 20 22:00
+        val day2End = day1Start + 5L * 60L * 60L * 1000L // Nov 21 03:00 (2h on Nov 20, 3h on Nov 21)
+        val day2MorningOn = day2End + 5L * 60L * 60L * 1000L // Nov 21 08:00
+        val nowMs = day2MorningOn + (90L * 60L * 1000L + 15_000L) // Nov 21 09:30:15 (ongoing 1h 30m 15s)
+
+        val records = listOf(
+            DutyRecord(id = 1L, officerId = "o1", type = "ON_DUTY", timestamp = day1Start),
+            DutyRecord(id = 2L, officerId = "o1", type = "OFF_DUTY", timestamp = day2End),
+            DutyRecord(id = 3L, officerId = "o1", type = "ON_DUTY", timestamp = day2MorningOn)
+        )
+
+        val intervals = com.example.util.DutyHoursCalculator.extractIntervals(
+            records = records,
+            nowMs = nowMs,
+            isOfficiallyOnDuty = true
+        )
+        assertEquals(2, intervals.size)
+        assertFalse(intervals[0].isOngoing)
+        assertTrue(intervals[1].isOngoing)
+
+        val nov20Mins = com.example.util.DutyHoursCalculator.computeDutyMinutesForDateKey(
+            allRecords = records,
+            dateKey = "2026-11-20",
+            nowMs = nowMs,
+            isOfficiallyOnDuty = true
+        )
+        val nov21Mins = com.example.util.DutyHoursCalculator.computeDutyMinutesForDateKey(
+            allRecords = records,
+            dateKey = "2026-11-21",
+            nowMs = nowMs,
+            isOfficiallyOnDuty = true
+        )
+        assertEquals(120L, nov20Mins)
+        assertEquals(270L, nov21Mins)
+
+        val rangeMillis = com.example.util.DutyHoursCalculator.computeTotalDutyMillisInRange(
+            allRecords = records,
+            startDateKey = "2026-11-20",
+            endDateKey = "2026-11-21",
+            nowMs = nowMs,
+            isOfficiallyOnDuty = true
+        )
+        assertEquals((120L + 270L) * 60_000L + 15_000L, rangeMillis)
+
+        val snapshot = com.example.util.DutyHoursCalculator.computeSnapshot(
+            allRecords = records,
+            nowMs = nowMs,
+            isOfficiallyOnDuty = true
+        )
+        assertTrue(snapshot.isOngoing)
+        assertEquals(270L, snapshot.todayMinutes)
+        assertEquals(390L, snapshot.monthMinutes)
+        assertEquals(
+            "01:30:15",
+            com.example.util.DutyHoursCalculator.formatLiveStopwatchHms(snapshot.currentShiftElapsedMillis)
+        )
+    }
+
+    @Test
+    fun dutyHoursCalculator_accountsForOrphanOffDutyWithExplicitDuration() {
+        val endMs = 1_700_200_000_000L
+        val orphanOff = DutyRecord(
+            id = 4L,
+            officerId = "o1",
+            type = "OFF_DUTY",
+            timestamp = endMs,
+            dutyDurationMinutes = 180L
+        )
+        val intervals = com.example.util.DutyHoursCalculator.extractIntervals(
+            records = listOf(orphanOff),
+            nowMs = endMs + 60_000L
+        )
+        assertEquals(1, intervals.size)
+        assertEquals(180L * 60_000L, intervals.first().durationMillis)
+    }
+
+    @Test
+    fun stationBulletin_modelsAttachmentSenderHeaderAndPermanentRetention() {
+        val warrant = com.example.data.StationBulletin(
+            id = "b1",
+            category = com.example.data.StationBulletin.CATEGORY_WARRANT,
+            warrantStatus = "EXECUTED",
+            attachmentType = "PDF",
+            attachmentName = "warrant_99.pdf",
+            attachmentMimeType = "application/pdf",
+            attachmentSizeBytes = 2048L,
+            attachmentChunkCount = 1,
+            senderRole = "OIC",
+            senderName = "K. Perera",
+            description = "Court Warrant"
+        )
+        assertTrue(warrant.hasAttachment())
+        assertTrue(warrant.isWarrant())
+        assertTrue(warrant.isExecuted())
+        assertTrue(warrant.formatCategorySinhala().contains("වරෙන්තු"))
+        assertEquals("ස්ථානාධිපති (OIC) • K. Perera", warrant.formatSenderHeader())
+
+        val mapped = warrant.toTemporaryAttachmentMessage()
+        assertEquals("PDF", mapped.messageType)
+        assertEquals(Long.MAX_VALUE, mapped.expiresAtMs)
+
+        assertEquals(
+            "ස්ථිර ස්ථානීය ලේඛනය (Station Board)",
+            com.example.util.ChatAttachmentUtils.formatRemainingRetention(Long.MAX_VALUE)
+        )
+    }
+
+    @Test
+    fun officerFieldToolkitData_providesValidReferencesChecklistsAndCustodyTimer() {
+        val refs = com.example.util.OfficerFieldToolkitData.legalReferences
+        assertTrue(refs.isNotEmpty())
+        assertEquals(refs.size, refs.map { it.id }.toSet().size)
+
+        val groups = com.example.util.OfficerFieldToolkitData.checklistGroups
+        assertTrue(groups.isNotEmpty())
+        assertTrue(groups.all { it.items.isNotEmpty() })
+
+        val arrestedAt = 1_700_000_000_000L
+        val entry = com.example.util.CustodyWatchEntry(
+            id = "cw1",
+            suspectName = "Test Subject",
+            caseOrIbRef = "IB-102",
+            offence = "Sec 366",
+            arrestedAtMs = arrestedAt
+        )
+        val afterTenHours = arrestedAt + 10L * 60L * 60L * 1000L
+        assertEquals(14L * 60L * 60L * 1000L, entry.remainingMillis(afterTenHours))
+    }
 }

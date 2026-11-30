@@ -15,6 +15,7 @@ data class AppNotification(
     val senderUid: String = "",
     val senderName: String = "",
     val senderRole: String = "OIC",
+    val senderPhotoBase64: String = "",
     val targetType: String = "STATION", // "ALL", "STATION", "USER"
     val targetStationCode: String = "",
     val targetUid: String = "",

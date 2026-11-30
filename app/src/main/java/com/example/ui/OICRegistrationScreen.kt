@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -336,9 +337,10 @@ fun OICRegistrationScreen(
                 enabled = isFormValid && !isSubmitting,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .heightIn(min = 52.dp)
                     .testTag("oic_reg_submit_btn"),
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BadgeGoldBright,
                     contentColor = PoliceNavyDark
@@ -355,7 +357,8 @@ fun OICRegistrationScreen(
                         "OIC ලෙස ලියාපදිංචි වී Dashboard එකට පිවිසෙන්න",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = PoliceNavyDark
+                        color = PoliceNavyDark,
+                        textAlign = TextAlign.Center
                     )
                 }
             }

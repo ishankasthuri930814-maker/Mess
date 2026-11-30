@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -80,6 +82,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -447,9 +451,9 @@ fun DutyEntryDialog(
                                 disabledContentColor = Color.White.copy(alpha = 0.7f)
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .height(38.dp)
+                                .heightIn(min = 40.dp)
                                 .testTag("top_save_duty_btn")
                         ) {
                             if (isSubmitting) {
@@ -457,7 +461,7 @@ fun DutyEntryDialog(
                             } else {
                                 Icon(Icons.Default.Done, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("සුරකින්න", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("සුරකින්න", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -497,14 +501,17 @@ fun DutyEntryDialog(
                                         }
                                         if (type == "OFF_DUTY" && durationHours == 0) durationHours = 8
                                     }
-                                    .padding(vertical = 7.dp),
+                                    .padding(horizontal = 4.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = label,
                                     fontSize = 11.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -519,22 +526,28 @@ fun DutyEntryDialog(
                             onClick = { datePickerDialog.show() },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = PoliceThemeColors.navyText),
-                            modifier = Modifier.weight(1.2f)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .heightIn(min = 44.dp)
                         ) {
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(selectedDateStr, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(selectedDateStr, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
 
                         OutlinedButton(
                             onClick = { timePickerDialog.show() },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = PoliceThemeColors.navyText),
-                            modifier = Modifier.weight(1f)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
                         ) {
                             Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(selectedTimeStr, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(selectedTimeStr, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -892,11 +905,12 @@ fun DutyEntryDialog(
                             onClick = onDismiss,
                             enabled = !isSubmitting,
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .heightIn(min = 48.dp)
                         ) {
-                            Text("අවලංගු කරන්න", fontSize = 12.sp)
+                            Text("අවලංගු කරන්න", fontSize = 12.sp, textAlign = TextAlign.Center)
                         }
 
                         Button(
@@ -913,9 +927,10 @@ fun DutyEntryDialog(
                                 disabledContentColor = Color.White.copy(alpha = 0.7f)
                             ),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1.3f)
-                                .height(44.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("submit_duty_button")
                         ) {
                             if (isSubmitting) {
@@ -930,7 +945,8 @@ fun DutyEntryDialog(
                                         else -> "බැහැරවන්න"
                                     },
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -997,12 +1013,12 @@ fun PhotoPickerRow(
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+                            .heightIn(min = 42.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("කැමරාව", fontSize = 11.sp)
+                        Text("කැමරාව", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                     }
 
                     OutlinedButton(
@@ -1010,12 +1026,12 @@ fun PhotoPickerRow(
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+                            .heightIn(min = 42.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("ගැලරිය", fontSize = 11.sp)
+                        Text("ගැලරිය", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }

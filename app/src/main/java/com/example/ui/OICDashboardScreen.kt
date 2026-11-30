@@ -12,6 +12,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
@@ -38,10 +40,14 @@ import androidx.compose.material.icons.filled.ContactPhone
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -66,6 +72,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,6 +85,8 @@ import com.example.ui.theme.PoliceNavyDark
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
 import com.example.util.DateTimeUtils
+import com.example.util.DutyHoursCalculator
+import com.example.util.PhoneActionButtons
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -102,13 +111,20 @@ fun OICDashboardScreen(
     val isRouteMapDialogOpen by viewModel.isRouteMapDialogOpen.collectAsStateWithLifecycle()
     val unreadNotifCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
-    val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
+    val unreadChatCount by viewModel.totalUnreadChatCount.collectAsStateWithLifecycle()
+    val pendingOpenChatHub by viewModel.pendingOpenChatHub.collectAsStateWithLifecycle()
     val isMultiDayShiftMode by viewModel.mapMultiDayShiftMode.collectAsStateWithLifecycle()
     val stationAdminSeed by viewModel.stationAdminSeed.collectAsStateWithLifecycle()
     val oicLiveMonitorSession by viewModel.oicLiveMonitorSession.collectAsStateWithLifecycle()
     val isOicLivePlayerOpen by viewModel.isOicLivePlayerOpen.collectAsStateWithLifecycle()
+    val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
+    val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
+    val realTimeNowMs by viewModel.realTimeTickMs.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val dashboardListState = rememberLazyListState()
+
+    val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
+    var newStationVehicleInput by remember { mutableStateOf("") }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var isDetailDialogOpen by remember { mutableStateOf(false) }
@@ -119,7 +135,31 @@ fun OICDashboardScreen(
     var isSendSosDialogOpen by remember { mutableStateOf(false) }
     var isDirectoryOpen by remember { mutableStateOf(false) }
     var isChatDialogOpen by remember { mutableStateOf(false) }
+    var isBulletinDialogOpen by remember { mutableStateOf(false) }
+    var isFieldToolkitOpen by remember { mutableStateOf(false) }
     var memberToRemove by remember { mutableStateOf<AppUser?>(null) }
+
+    val oicPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.updateOwnProfilePhoto(photoUri = uri, context = context)
+        }
+    }
+
+    LaunchedEffect(pendingOpenChatHub) {
+        if (pendingOpenChatHub) {
+            isChatDialogOpen = true
+            viewModel.consumePendingChatHub()
+        }
+    }
+
+    LaunchedEffect(pendingOpenBulletinBoard) {
+        if (pendingOpenBulletinBoard) {
+            isBulletinDialogOpen = true
+            viewModel.consumePendingBulletinBoard()
+        }
+    }
 
     // Hoisted Tab 1 (Duty Roster) state
     val todayKey = DateTimeUtils.getTodayKey()
@@ -203,8 +243,15 @@ fun OICDashboardScreen(
     }
 
     LaunchedEffect(selectedTab) {
+        viewModel.setMapUiVisible(selectedTab == 4)
         if (selectedTab == 4) {
             viewModel.refreshCurrentLocation(showFeedback = false)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.setMapUiVisible(false)
         }
     }
 
@@ -400,6 +447,9 @@ fun OICDashboardScreen(
         }
     ) { padding ->
         val targetDateKey = if (!showPastDutyMode) todayKey else selectedPastDate
+        val stationRecordsByOfficer = remember(stationDutyRecords) {
+            stationDutyRecords.groupBy { it.officerId }
+        }
         val recordsOnTargetDate = remember(stationDutyRecords, targetDateKey) {
             stationDutyRecords.filter { DateTimeUtils.formatDate(it.timestamp) == targetDateKey }
         }
@@ -443,6 +493,48 @@ fun OICDashboardScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UserAvatar(
+                                photoBase64 = appUser?.profilePhotoBase64,
+                                displayName = appUser?.displayName?.ifBlank { "OIC" } ?: "OIC",
+                                size = 50.dp,
+                                borderColor = BadgeGold,
+                                showEditBadge = true,
+                                onClick = {
+                                    oicPhotoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.testTag("oic_profile_photo_btn")
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = appUser?.displayName?.ifBlank { "ස්ථානාධිපති (OIC)" } ?: "ස්ථානාධිපති (OIC)",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "${appUser?.rank?.ifBlank { "OIC" }} • ඡායාරූපය වෙනස් කිරීමට ඔබන්න",
+                                    fontSize = 11.sp,
+                                    color = Color.White.copy(alpha = 0.78f)
+                                )
+                            }
+                            if (!appUser?.profilePhotoBase64.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = { viewModel.updateOwnProfilePhoto(null, context) }
+                                ) {
+                                    Text("ඉවත්", fontSize = 11.sp, color = Color(0xFFFCA5A5))
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -629,14 +721,22 @@ fun OICDashboardScreen(
 
                         OutlinedButton(
                             onClick = { isStationTransferDialogOpen = true },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = BadgeGold),
                             border = BorderStroke(1.dp, BadgeGold.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ස්ථාන මාරුවීම් හා නිලධාරීන් පැවරීම (Station Handover)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "ස්ථාන මාරුවීම් හා නිලධාරීන් පැවරීම (Station Handover)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
@@ -678,8 +778,10 @@ fun OICDashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("oic_directory_banner_btn"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = PoliceNavyPrimary,
                         contentColor = Color.White
@@ -687,11 +789,94 @@ fun OICDashboardScreen(
                 ) {
                     Icon(Icons.Default.ContactPhone, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color(0xFFFCD34D))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("පොලිස් දුරකථන නාමාවලිය (Google Sheet Directory)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "පොලිස් දුරකථන නාමාවලිය (Google Sheet Directory)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
 
-            // 3a. Dedicated OIC Live Camera & Mic Player Launcher
+            // 3a. Warrants & Notices + Field Toolkit Quick Row
+            item(key = "oic_warrants_toolkit_row") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Card(
+                        onClick = { isBulletinDialogOpen = true },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.2.dp, Color(0xFFDC2626).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("oic_bulletins_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadBulletinCount > 0) {
+                                        Badge(containerColor = Color(0xFFDC2626)) {
+                                            Text(unreadBulletinCount.toString(), color = Color.White, fontSize = 9.sp)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Gavel,
+                                    contentDescription = "Warrants & Notices",
+                                    tint = Color(0xFFDC2626),
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Column {
+                                Text("වරෙන්තු / දැන්වීම්", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("PDF / ඡායාරූප", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    Card(
+                        onClick = { isFieldToolkitOpen = true },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.2.dp, PoliceThemeColors.tealAccent.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("oic_field_toolkit_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Handyman,
+                                contentDescription = "Field Toolkit",
+                                tint = PoliceThemeColors.tealAccent,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Column {
+                                Text("ක්ෂේත්‍ර මෙවලම්", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("නීති • 24h ගණකය", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3b. Dedicated OIC Live Camera & Mic Player Launcher
             item(key = "oic_live_player_card") {
                 Card(
                     onClick = { viewModel.openOicLivePlayer() },
@@ -757,7 +942,7 @@ fun OICDashboardScreen(
                 }
             }
 
-            // 3b. In-App Latest Notice Banner
+            // 3c. In-App Latest Notice Banner
             item(key = "oic_notice_banner") {
                 LatestInAppNoticeBanner(
                     notifications = notifications,
@@ -807,7 +992,15 @@ fun OICDashboardScreen(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("නිලධාරීන් (${approvedOfficers.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        text = {
+                            Text(
+                                text = "නිලධාරීන් (${approvedOfficers.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     )
                     Tab(
                         selected = selectedTab == 1,
@@ -817,7 +1010,13 @@ fun OICDashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("පාලන අංශය (${adminBranchMembers.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "පාලන අංශය (${adminBranchMembers.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     )
@@ -828,7 +1027,13 @@ fun OICDashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("රාජකාරි දින", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "රාජකාරි දින",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     )
@@ -837,7 +1042,13 @@ fun OICDashboardScreen(
                         onClick = { selectedTab = 3 },
                         text = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("ඉල්ලීම්", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "ඉල්ලීම්",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                                 if (pendingList.isNotEmpty()) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Badge(containerColor = DutyOffOrange) {
@@ -854,7 +1065,13 @@ fun OICDashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("සිතියම", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "සිතියම",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     )
@@ -866,7 +1083,13 @@ fun OICDashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("සබඳතා (${stationContacts.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "සබඳතා (${stationContacts.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     )
@@ -893,9 +1116,22 @@ fun OICDashboardScreen(
                         }
                     } else {
                         items(approvedOfficers, key = { "approved_${it.uid}" }) { officer ->
+                            val officerSnap = DutyHoursCalculator.computeSnapshot(
+                                allRecords = stationRecordsByOfficer[officer.uid].orEmpty(),
+                                nowMs = realTimeNowMs,
+                                isOfficiallyOnDuty = officer.isOnDuty
+                            )
+                            val todayHoursLabel = if (!officer.hideDutyStatus && (officerSnap.todayMinutes > 0L || officerSnap.isOngoing)) {
+                                if (officerSnap.isOngoing) {
+                                    "⏱️ ${DutyHoursCalculator.formatLiveStopwatchHms(officerSnap.currentShiftElapsedMillis)} (අද: ${DutyHoursCalculator.formatHoursMinutesSinhala(officerSnap.todayMinutes)})"
+                                } else {
+                                    "⏱️ අද: ${DutyHoursCalculator.formatHoursMinutesSinhala(officerSnap.todayMinutes)}"
+                                }
+                            } else ""
                             Box(modifier = Modifier.padding(horizontal = 12.dp)) {
                                 SubordinateOfficerCard(
                                     officer = officer,
+                                    todayHoursLabel = todayHoursLabel,
                                     onCall = { dialPhone(it) },
                                     onLiveMonitor = { viewModel.startOicLiveMonitor(officer) },
                                     onRemove = { memberToRemove = officer },
@@ -910,6 +1146,124 @@ fun OICDashboardScreen(
                 }
 
                 1 -> {
+                    item(key = "station_vehicles_management") {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.DirectionsCar,
+                                            contentDescription = null,
+                                            tint = PoliceThemeColors.greenText,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "ස්ථානයේ වාහන ලැයිස්තුව (Station Vehicles)",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Badge(containerColor = PoliceThemeColors.tealAccent) {
+                                        Text(stationVehicles.size.toString(), color = Color.White)
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = newStationVehicleInput,
+                                        onValueChange = { newStationVehicleInput = it },
+                                        label = { Text("වාහන අංකය (e.g. WP-CAB-1234)") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("new_station_vehicle_input")
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (newStationVehicleInput.isNotBlank()) {
+                                                viewModel.addStationVehicle(newStationVehicleInput)
+                                                newStationVehicleInput = ""
+                                                Toast.makeText(context, "වාහනය එකතු කරන ලදී!", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("add_station_vehicle_btn")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("එතුම්")
+                                    }
+                                }
+
+                                if (stationVehicles.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        stationVehicles.forEach { veh ->
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = PoliceThemeColors.greenText, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = veh,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    IconButton(
+                                                        onClick = { viewModel.removeStationVehicle(veh) },
+                                                        modifier = Modifier.size(20.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Close,
+                                                            contentDescription = "Remove vehicle",
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
                     if (adminBranchMembers.isEmpty()) {
                         item(key = "admin_branch_empty") {
                             Box(
@@ -952,6 +1306,8 @@ fun OICDashboardScreen(
                         targetDateKey = targetDateKey,
                         availablePastDates = availablePastDates,
                         rosterEntries = rosterEntries,
+                        allRecordsByOfficer = stationRecordsByOfficer,
+                        realTimeNowMs = realTimeNowMs,
                         onShowToday = { showPastDutyMode = false },
                         onShowPast = {
                             showPastDutyMode = true
@@ -1108,6 +1464,19 @@ fun OICDashboardScreen(
         )
     }
 
+    if (isBulletinDialogOpen) {
+        WarrantsNoticesDialog(
+            viewModel = viewModel,
+            onDismiss = { isBulletinDialogOpen = false }
+        )
+    }
+
+    if (isFieldToolkitOpen) {
+        OfficerFieldToolkitDialog(
+            onDismiss = { isFieldToolkitOpen = false }
+        )
+    }
+
     memberToRemove?.let { target ->
         OicPasscodeRemoveMemberDialog(
             member = target,
@@ -1209,7 +1578,9 @@ private fun MetricCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -1233,6 +1604,7 @@ private fun MetricCard(
 private fun SubordinateOfficerCard(
     officer: AppUser,
     isAdminBranch: Boolean = false,
+    todayHoursLabel: String = "",
     onCall: (String) -> Unit,
     onLiveMonitor: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
@@ -1244,199 +1616,272 @@ private fun SubordinateOfficerCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(
+            1.dp,
+            if (dutyVisible) DutyActiveGreen.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .background(
-                        when {
-                            isAdminBranch -> BadgeGold.copy(alpha = 0.2f)
-                            dutyVisible -> DutyActiveGreen.copy(alpha = 0.15f)
-                            else -> Color.Gray.copy(alpha = 0.15f)
-                        },
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
+            // Header Row: Avatar + Officer identity info (takes all remaining width) + Status Badge
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (isAdminBranch) Icons.Default.AdminPanelSettings else Icons.Default.Person,
-                    contentDescription = null,
-                    tint = when {
-                        isAdminBranch -> PoliceThemeColors.goldText
-                        dutyVisible -> PoliceThemeColors.greenText
-                        else -> PoliceThemeColors.mutedText
+                UserAvatar(
+                    photoBase64 = officer.profilePhotoBase64,
+                    displayName = officer.displayName,
+                    size = 48.dp,
+                    borderColor = when {
+                        isAdminBranch -> BadgeGold
+                        dutyVisible -> DutyActiveGreen
+                        else -> null
                     },
-                    modifier = Modifier.size(26.dp)
+                    showOnlineDot = true,
+                    onlineDotColor = when {
+                        isAdminBranch -> PoliceThemeColors.tealAccent
+                        dutyVisible -> DutyActiveGreen
+                        else -> Color(0xFF94A3B8)
+                    }
                 )
-            }
 
-            Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = officer.displayName,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = if (isAdminBranch) {
-                        "පාලන අංශය • ${officer.rank.ifBlank { "Admin Branch" }} • ${officer.badgeNumber.ifBlank { "N/A" }}"
-                    } else {
-                        "${officer.rank.ifBlank { "Officer" }} • ${officer.badgeNumber.ifBlank { "No badge" }}"
-                    },
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (officer.phoneNumber.isNotBlank()) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "දුරකථන: ${officer.phoneNumber}",
-                        fontSize = 11.sp,
-                        color = PoliceThemeColors.greenText,
-                        fontWeight = FontWeight.SemiBold
+                        text = officer.displayName,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-                if (!officer.hiddenOnMap) {
-                    officer.lastLocation?.let { loc ->
-                        val lat = (loc["lat"] as? Number)?.toDouble() ?: 0.0
-                        val lng = (loc["lng"] as? Number)?.toDouble() ?: 0.0
-                        val ts = (loc["timestamp"] as? Number)?.toLong() ?: 0L
-                        if (lat != 0.0) {
-                            Text(
-                                text = "GPS: ${String.format("%.4f", lat)}, ${String.format("%.4f", lng)} (${DateTimeUtils.formatTime(ts)})",
-                                fontSize = 10.sp,
-                                color = PoliceThemeColors.navyText
-                            )
-                        }
-                    }
-                }
-                if (dutyVisible) {
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (officer.hasCameraPermission) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                contentDescription = null,
-                                tint = if (officer.hasCameraPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = if (officer.hasCameraPermission) "Cam" else "Cam ✗",
-                                fontSize = 10.sp,
-                                color = if (officer.hasCameraPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (officer.hasMicPermission) Icons.Default.Mic else Icons.Default.MicOff,
-                                contentDescription = null,
-                                tint = if (officer.hasMicPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = if (officer.hasMicPermission) "Mic" else "Mic ✗",
-                                fontSize = 10.sp,
-                                color = if (officer.hasMicPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (onLiveMonitor != null && dutyVisible) {
-                IconButton(
-                    onClick = onLiveMonitor,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(
-                            if (hasAnyMediaPerm) Color(0xFFDC2626).copy(alpha = 0.14f)
-                            else Color.Gray.copy(alpha = 0.14f),
-                            CircleShape
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (isAdminBranch) {
+                            "පාලන අංශය • ${officer.rank.ifBlank { "Admin Branch" }} • ${officer.badgeNumber.ifBlank { "N/A" }}"
+                        } else {
+                            "${officer.rank.ifBlank { "Officer" }} • ${officer.badgeNumber.ifBlank { "No badge" }}"
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (officer.phoneNumber.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "දුරකථන: ${officer.phoneNumber}",
+                            fontSize = 12.sp,
+                            color = PoliceThemeColors.greenText,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        .testTag("oic_live_monitor_btn_${officer.uid}")
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // Status Badge at top-right
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        officer.hideDutyStatus -> Color(0xFF64748B)
+                        isAdminBranch -> Color(0xFF0F766E)
+                        officer.isOnDuty -> DutyActiveGreen
+                        else -> Color(0xFF475569)
+                    }
                 ) {
-                    Icon(
-                        imageVector = if (officer.hasCameraPermission) Icons.Default.Videocam else Icons.Default.Mic,
-                        contentDescription = "සජීවී කැමරා / ශ්‍රව්‍ය",
-                        tint = if (hasAnyMediaPerm) Color(0xFFDC2626) else PoliceThemeColors.mutedText,
-                        modifier = Modifier.size(19.dp)
+                    Text(
+                        text = when {
+                            officer.hideDutyStatus -> "සඟවා ඇත"
+                            isAdminBranch -> "පාලන අංශය"
+                            officer.isOnDuty -> "ON DUTY"
+                            else -> "OFF DUTY"
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
-                Spacer(modifier = Modifier.width(4.dp))
             }
 
-            if (officer.phoneNumber.isNotBlank()) {
-                IconButton(
-                    onClick = { onCall(officer.phoneNumber) },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(DutyActiveGreen.copy(alpha = 0.14f), CircleShape)
+            // Middle Section: Telemetry / Duty / GPS / Permissions
+            val hasLocation = !officer.hiddenOnMap && officer.lastLocation != null
+            if (todayHoursLabel.isNotBlank() || hasLocation || dutyVisible) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Call,
-                        contentDescription = "Call Officer",
-                        tint = PoliceThemeColors.greenText,
-                        modifier = Modifier.size(19.dp)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (todayHoursLabel.isNotBlank()) {
+                            Text(
+                                text = todayHoursLabel,
+                                fontSize = 12.sp,
+                                color = PoliceThemeColors.navyText,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (!officer.hiddenOnMap) {
+                            officer.lastLocation?.let { loc ->
+                                val lat = (loc["lat"] as? Number)?.toDouble() ?: 0.0
+                                val lng = (loc["lng"] as? Number)?.toDouble() ?: 0.0
+                                val ts = (loc["timestamp"] as? Number)?.toLong() ?: 0L
+                                if (lat != 0.0) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.LocationOn,
+                                            contentDescription = null,
+                                            tint = PoliceThemeColors.navyText,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "GPS: ${String.format("%.4f", lat)}, ${String.format("%.4f", lng)} (${DateTimeUtils.formatTime(ts)})",
+                                            fontSize = 11.sp,
+                                            color = PoliceThemeColors.navyText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (dutyVisible) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (officer.hasCameraPermission) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                        contentDescription = null,
+                                        tint = if (officer.hasCameraPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (officer.hasCameraPermission) "Cam සූදානම්" else "Cam අවසර නැත",
+                                        fontSize = 10.5.sp,
+                                        color = if (officer.hasCameraPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (officer.hasMicPermission) Icons.Default.Mic else Icons.Default.MicOff,
+                                        contentDescription = null,
+                                        tint = if (officer.hasMicPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (officer.hasMicPermission) "Mic සූදානම්" else "Mic අවසර නැත",
+                                        fontSize = 10.5.sp,
+                                        color = if (officer.hasMicPermission) PoliceThemeColors.greenText else PoliceThemeColors.mutedText,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.width(4.dp))
             }
 
-            if (onRemove != null) {
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), CircleShape)
-                        .testTag("oic_remove_member_${officer.uid}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PersonRemove,
-                        contentDescription = "Remove from station",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-            }
+            // Bottom Actions Row: Phone + WhatsApp on left, Live Monitor + Remove on right
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
 
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = when {
-                    officer.hideDutyStatus -> Color(0xFF64748B)
-                    isAdminBranch -> Color(0xFF0F766E)
-                    officer.isOnDuty -> DutyActiveGreen
-                    else -> Color(0xFF475569)
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = when {
-                        officer.hideDutyStatus -> "සඟවා ඇත"
-                        isAdminBranch -> "පාලන අංශය"
-                        officer.isOnDuty -> "ON DUTY"
-                        else -> "OFF DUTY"
-                    },
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                // Left: Calling actions
+                if (officer.phoneNumber.isNotBlank()) {
+                    PhoneActionButtons(
+                        phoneNumber = officer.phoneNumber,
+                        compact = false,
+                        testTagPrefix = "oic_sub_${officer.uid}"
+                    )
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
+                // Right: Monitoring & Management actions
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onLiveMonitor != null && dutyVisible) {
+                        FilledTonalButton(
+                            onClick = onLiveMonitor,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = if (hasAnyMediaPerm) Color(0xFFDC2626).copy(alpha = 0.16f) else Color.Gray.copy(alpha = 0.15f),
+                                contentColor = if (hasAnyMediaPerm) Color(0xFFDC2626) else PoliceThemeColors.mutedText
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .testTag("oic_live_monitor_btn_${officer.uid}")
+                        ) {
+                            Icon(
+                                imageVector = if (officer.hasCameraPermission) Icons.Default.Videocam else Icons.Default.Mic,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "සජීවී Cam/Mic",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (onRemove != null) {
+                        IconButton(
+                            onClick = onRemove,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f), CircleShape)
+                                .testTag("oic_remove_member_${officer.uid}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonRemove,
+                                contentDescription = "Remove from station",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1449,6 +1894,8 @@ private fun LazyListScope.dutyRosterByDateItems(
     targetDateKey: String,
     availablePastDates: List<String>,
     rosterEntries: List<Pair<AppUser, List<DutyRecord>>>,
+    allRecordsByOfficer: Map<String, List<DutyRecord>>,
+    realTimeNowMs: Long,
     onShowToday: () -> Unit,
     onShowPast: () -> Unit,
     onSelectPastDate: (String) -> Unit,
@@ -1557,26 +2004,33 @@ private fun LazyListScope.dutyRosterByDateItems(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        UserAvatar(
+                            photoBase64 = officer.profilePhotoBase64,
+                            displayName = officer.displayName,
+                            size = 42.dp,
+                            showOnlineDot = true,
+                            onlineDotColor = if (officer.isOnDuty && !officer.hideDutyStatus) DutyActiveGreen else Color(0xFF94A3B8)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(officer.displayName, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = officer.displayName,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 text = "${officer.rank.ifBlank { "Officer" }} • ${officer.badgeNumber.ifBlank { "N/A" }}",
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (officer.phoneNumber.isNotBlank()) {
-                            IconButton(
-                                onClick = { onCall(officer.phoneNumber) },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .background(DutyActiveGreen.copy(alpha = 0.14f), CircleShape)
-                            ) {
-                                Icon(Icons.Default.Call, contentDescription = "Call Officer", tint = PoliceThemeColors.greenText, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
                         if (!showPastMode) {
+                            Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = when {
@@ -1594,13 +2048,64 @@ private fun LazyListScope.dutyRosterByDateItems(
                                     color = Color.White,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
-                    if (dayRecords.isNotEmpty()) {
+
+                    if (officer.phoneNumber.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "දුරකථන: ${officer.phoneNumber}",
+                                fontSize = 11.sp,
+                                color = PoliceThemeColors.greenText,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            PhoneActionButtons(
+                                phoneNumber = officer.phoneNumber,
+                                compact = true,
+                                testTagPrefix = "oic_roster_${officer.uid}"
+                            )
+                        }
+                    }
+                    if (!officer.hideDutyStatus) {
+                        val dateDutyMins = DutyHoursCalculator.computeDutyMinutesForDateKey(
+                            allRecords = allRecordsByOfficer[officer.uid].orEmpty(),
+                            dateKey = targetDateKey,
+                            nowMs = realTimeNowMs,
+                            isOfficiallyOnDuty = if (!showPastMode) officer.isOnDuty else false
+                        )
+                        val liveSnap = if (!showPastMode && officer.isOnDuty) {
+                            DutyHoursCalculator.computeSnapshot(
+                                allRecords = allRecordsByOfficer[officer.uid].orEmpty(),
+                                nowMs = realTimeNowMs,
+                                isOfficiallyOnDuty = true
+                            )
+                        } else null
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (liveSnap != null && liveSnap.isOngoing) {
+                                "⏱️ අද රාජකාරි කාලය: ${DutyHoursCalculator.formatHoursMinutesSinhala(dateDutyMins)} • සජීවී: ${DutyHoursCalculator.formatLiveStopwatchHms(liveSnap.currentShiftElapsedMillis)}"
+                            } else {
+                                "⏱️ දින රාජකාරි කාලය: ${DutyHoursCalculator.formatHoursMinutesSinhala(dateDutyMins)}"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PoliceThemeColors.greenText
+                        )
+                    }
+                    if (dayRecords.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         dayRecords.take(3).forEach { rec ->
                             val lbl = when (rec.type) {
                                 "ON_DUTY" -> "පැමිණීම"
@@ -1638,19 +2143,12 @@ private fun PendingRequestCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .background(DutyOffOrange.copy(alpha = 0.15f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = null,
-                        tint = PoliceThemeColors.orangeText,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                UserAvatar(
+                    photoBase64 = officer.profilePhotoBase64,
+                    displayName = officer.displayName,
+                    size = 44.dp,
+                    borderColor = DutyOffOrange
+                )
 
                 Spacer(modifier = Modifier.width(10.dp))
 
@@ -1719,24 +2217,40 @@ private fun PendingRequestCard(
                 }
             }
 
+            if (officer.phoneNumber.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                PhoneActionButtons(
+                    phoneNumber = officer.phoneNumber,
+                    compact = false,
+                    testTagPrefix = "oic_pending_${officer.uid}"
+                )
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onReject,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 46.dp)
                 ) {
                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("ප්‍රතික්ෂේප කරන්න", fontSize = 12.sp)
+                    Text(
+                        "ප්‍රතික්ෂේප කරන්න",
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
                 }
-
-                Spacer(modifier = Modifier.width(8.dp))
 
                 Button(
                     onClick = onApprove,
@@ -1745,11 +2259,20 @@ private fun PendingRequestCard(
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 46.dp)
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("අනුමත කරන්න (Approve)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "අනුමත කරන්න (Approve)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
                 }
             }
         }

@@ -108,14 +108,22 @@ fun RegistrationScreen(
                 }
             },
             enabled = officerName.isNotBlank() && stationCode.isNotBlank() && isPhoneValid && !isSubmitting,
-            modifier = Modifier.fillMaxWidth().height(50.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp),
             shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = DutyActiveGreen,
                 contentColor = Color.White
             )
         ) {
-            Text(if (isOICMode) "OIC ලෙස ලියාපදිංචි වන්න" else "ඉල්ලීම යොමු කරන්න", fontWeight = FontWeight.Bold, color = Color.White)
+            Text(
+                if (isOICMode) "OIC ලෙස ලියාපදිංචි වන්න" else "ඉල්ලීම යොමු කරන්න",
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                textAlign = TextAlign.Center
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))

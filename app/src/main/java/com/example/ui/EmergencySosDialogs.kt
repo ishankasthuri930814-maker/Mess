@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,7 +34,9 @@ import com.example.ui.theme.DutyActiveGreen
 import com.example.ui.theme.PoliceThemeColors
 import com.example.util.DateTimeUtils
 import com.example.util.GeoRouteUtils
+import com.example.util.PhoneActionButtons
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EmergencySosBanner(
     alerts: List<EmergencyAlert>,
@@ -72,20 +75,12 @@ fun EmergencySosBanner(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = Color(0xFFFEF08A),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                UserAvatar(
+                    photoBase64 = topAlert.senderPhotoBase64,
+                    displayName = topAlert.senderName.ifBlank { topAlert.senderRole },
+                    size = 42.dp,
+                    borderColor = Color(0xFFFEF08A)
+                )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -119,55 +114,58 @@ fun EmergencySosBanner(
             )
 
             Spacer(modifier = Modifier.height(10.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = { onClickAlertLocation(topAlert) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .align(Alignment.CenterVertically),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White,
                         contentColor = Color(0xFF991B1B)
                     ),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(Icons.Default.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("ස්ථානයට යන පාර බලන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        "ස්ථානයට යන පාර බලන්න",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = false,
+                        maxLines = 1
+                    )
                 }
 
                 if (topAlert.senderPhone.isNotBlank()) {
-                    Button(
-                        onClick = {
-                            val clean = topAlert.senderPhone.replace(" ", "").replace("-", "")
-                            try {
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "ඇමතුම් ලබාගත නොහැක", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = DutyActiveGreen,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Call, contentDescription = "Call", modifier = Modifier.size(16.dp))
-                    }
+                    PhoneActionButtons(
+                        phoneNumber = topAlert.senderPhone,
+                        compact = true,
+                        testTagPrefix = "sos_banner"
+                    )
                 }
 
                 if (topAlert.senderUid == myUid || isOic) {
                     OutlinedButton(
                         onClick = { onResolveAlert(topAlert.id) },
+                        modifier = Modifier.heightIn(min = 42.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Text("අවසන්", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "අවසන්",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -215,17 +213,30 @@ fun IncomingEmergencyPopupDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "යැවූ නිලධාරියා: ${alert.senderName} (${alert.senderRank.ifBlank { alert.senderRole }})",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Text(
-                    text = "දුර: $distStr",
-                    fontSize = 12.sp,
-                    color = Color(0xFFFCA5A5),
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    UserAvatar(
+                        photoBase64 = alert.senderPhotoBase64,
+                        displayName = alert.senderName.ifBlank { alert.senderRole },
+                        size = 48.dp,
+                        borderColor = Color(0xFFFEF08A)
+                    )
+                    Column {
+                        Text(
+                            text = "යැවූ නිලධාරියා: ${alert.senderName} (${alert.senderRank.ifBlank { alert.senderRole }})",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = "දුර: $distStr",
+                            fontSize = 12.sp,
+                            color = Color(0xFFFCA5A5),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color.Black.copy(alpha = 0.28f),
@@ -240,22 +251,18 @@ fun IncomingEmergencyPopupDialog(
                     )
                 }
                 if (alert.senderPhone.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = {
-                            val clean = alert.senderPhone.replace(" ", "").replace("-", "")
-                            try {
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")))
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "ඇමතුම් ලබාගත නොහැක", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("දුරකථන ඇමතුමක් ගන්න (${alert.senderPhone})", fontSize = 12.sp)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "දුරකථන අංකය: ${alert.senderPhone}",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        PhoneActionButtons(
+                            phoneNumber = alert.senderPhone,
+                            compact = false,
+                            testTagPrefix = "sos_popup"
+                        )
                     }
                 }
             }
@@ -267,11 +274,18 @@ fun IncomingEmergencyPopupDialog(
                     containerColor = Color.White,
                     contentColor = Color(0xFF991B1B)
                 ),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 44.dp)
             ) {
                 Icon(Icons.Default.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("මාර්ගය සිතියමේ පෙන්වන්න", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(
+                    "මාර්ගය සිතියමේ පෙන්වන්න",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
             }
         },
         dismissButton = {

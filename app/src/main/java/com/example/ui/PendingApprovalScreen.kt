@@ -130,10 +130,11 @@ fun PendingApprovalScreen(
                         onClick = { viewModel.logout() },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(12.dp)
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                     ) {
-                        Text("ලොග් අවුට් වන්න (Logout)")
+                        Text("ලොග් අවුට් වන්න (Logout)", textAlign = TextAlign.Center)
                     }
                 }
             }

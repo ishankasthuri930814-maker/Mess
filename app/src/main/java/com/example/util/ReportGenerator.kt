@@ -91,7 +91,9 @@ object ReportGenerator {
     }
 
     private fun calculateTotalDutyMins(records: List<DutyRecord>): Pair<Long, Long> {
-        val totalMins = records.sumOf { it.dutyDurationMinutes }
+        val intervals = DutyHoursCalculator.extractIntervals(records)
+        val totalMillis = intervals.sumOf { it.durationMillis }
+        val totalMins = totalMillis / 60_000L
         val hours = totalMins / 60
         val mins = totalMins % 60
         return Pair(hours, mins)

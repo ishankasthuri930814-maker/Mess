@@ -13,10 +13,14 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.util.ProfilePhotoUtils
 
 object NotificationHelper {
     const val CHANNEL_ID_ALERTS = "police_alerts_channel"
     const val CHANNEL_ID_EMERGENCY = "police_emergency_channel"
+    const val CHANNEL_ID_CHAT = "police_chat_messages_channel"
+    const val CHANNEL_ID_CALLS = "police_calls_channel"
+    const val CHANNEL_ID_LIVE_MONITOR = "police_live_monitor_req_channel"
 
     fun createNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -41,6 +45,38 @@ object NotificationHelper {
                 vibrationPattern = longArrayOf(0, 400, 200, 400, 200, 500)
             }
             manager.createNotificationChannel(emergencyChannel)
+
+            val chatChannel = NotificationChannel(
+                CHANNEL_ID_CHAT,
+                "සංවාද පණිවිඩ (Chat Messages)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "ස්ථාන කණ්ඩායම් හා පෞද්ගලික සංවාද වල නව පණිවිඩ"
+                enableVibration(true)
+            }
+            manager.createNotificationChannel(chatChannel)
+
+            val callChannel = NotificationChannel(
+                CHANNEL_ID_CALLS,
+                "කණ්ඩායම් සහ පෞද්ගලික ඇමතුම් (Calls)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "නිලධාරීන් අතර පැමිණෙන ශ්‍රව්‍ය සහ වීඩියෝ ඇමතුම්"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 500, 250, 500, 250, 500)
+            }
+            manager.createNotificationChannel(callChannel)
+        }
+    }
+
+    private fun hasPostNotificationsPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
         }
     }
 
@@ -49,20 +85,15 @@ object NotificationHelper {
         title: String,
         body: String,
         notificationId: Int = (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
-        isUrgent: Boolean = false
+        isUrgent: Boolean = false,
+        senderPhotoBase64: String = ""
     ) {
         createNotificationChannels(context)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
+        if (!hasPostNotificationsPermission(context)) return
 
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_bulletin_board", true)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -80,13 +111,125 @@ object NotificationHelper {
                 if (isUrgent) NotificationCompat.PRIORITY_MAX
                 else NotificationCompat.PRIORITY_HIGH
             )
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        ProfilePhotoUtils.decodeBase64ToCircularBitmap(senderPhotoBase64)?.let {
+            builder.setLargeIcon(it)
+        }
 
         try {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build())
         } catch (_: SecurityException) {
-            // Permission revoked between check and notify
+        }
+    }
+
+    fun showChatSystemNotification(
+        context: Context,
+        threadId: String,
+        isPrivate: Boolean,
+        senderName: String,
+        body: String,
+        senderPhotoBase64: String = ""
+    ) {
+        createNotificationChannels(context)
+        if (!hasPostNotificationsPermission(context)) return
+
+        val notifId = ("chat_${if (isPrivate) threadId else "group"}").hashCode()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_chat_hub", true)
+            if (isPrivate && threadId.isNotBlank()) {
+                putExtra("open_chat_thread_id", threadId)
+            }
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (isPrivate) {
+            "💬 $senderName (පෞද්ගලික)"
+        } else {
+            "👥 ස්ථාන සංවාදය • $senderName"
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID_CHAT)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        ProfilePhotoUtils.decodeBase64ToCircularBitmap(senderPhotoBase64)?.let {
+            builder.setLargeIcon(it)
+        }
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun showIncomingCallNotification(
+        context: Context,
+        callId: String,
+        callerName: String,
+        callType: String,
+        isGroupCall: Boolean,
+        callerPhotoBase64: String = ""
+    ) {
+        createNotificationChannels(context)
+        if (!hasPostNotificationsPermission(context)) return
+
+        val notifId = ("call_$callId").hashCode()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_call_id", callId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val modeLabel = if (callType == "VIDEO") "වීඩියෝ ඇමතුමක්" else "ශ්‍රව්‍ය ඇමතුමක්"
+        val scopeLabel = if (isGroupCall) "කණ්ඩායම් $modeLabel" else "පෞද්ගලික $modeLabel"
+        val body = "${callerName.ifBlank { "නිලධාරී" }} වෙතින් $scopeLabel පැමිණේ — පිළිගැනීමට ඔබන්න."
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID_CALLS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("📞 $scopeLabel")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        ProfilePhotoUtils.decodeBase64ToCircularBitmap(callerPhotoBase64)?.let {
+            builder.setLargeIcon(it)
+        }
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun cancelCallNotification(context: Context, callId: String) {
+        try {
+            NotificationManagerCompat.from(context).cancel(("call_$callId").hashCode())
+        } catch (_: Exception) {
         }
     }
 
@@ -97,17 +240,11 @@ object NotificationHelper {
         message: String,
         lat: Double,
         lng: Double,
-        phone: String = ""
+        phone: String = "",
+        senderPhotoBase64: String = ""
     ) {
         createNotificationChannels(context)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
+        if (!hasPostNotificationsPermission(context)) return
 
         val notifId = alertId.hashCode()
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -137,10 +274,13 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
+        ProfilePhotoUtils.decodeBase64ToCircularBitmap(senderPhotoBase64)?.let {
+            builder.setLargeIcon(it)
+        }
+
         try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
         } catch (_: SecurityException) {
-            // Ignore
         }
     }
 
@@ -166,13 +306,7 @@ object NotificationHelper {
                 manager.createNotificationChannel(ch)
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
+        if (!hasPostNotificationsPermission(context)) return
 
         val notifId = ("live_req_$sessionId").hashCode()
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -205,9 +339,53 @@ object NotificationHelper {
         try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
         } catch (_: SecurityException) {
-            // Ignore
         }
     }
 
-    const val CHANNEL_ID_LIVE_MONITOR = "police_live_monitor_req_channel"
+    fun showBulletinNotification(
+        context: Context,
+        bulletinId: String,
+        categoryLabel: String,
+        title: String,
+        senderName: String,
+        isUrgent: Boolean,
+        senderPhotoBase64: String = ""
+    ) {
+        createNotificationChannels(context)
+        if (!hasPostNotificationsPermission(context)) return
+
+        val notifId = ("bulletin_$bulletinId").hashCode()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_bulletin_board", true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val body = "$title • යොමු කළේ: ${senderName.ifBlank { "නිලධාරී" }}"
+        val builder = NotificationCompat.Builder(
+            context,
+            if (isUrgent) CHANNEL_ID_EMERGENCY else CHANNEL_ID_ALERTS
+        )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("${if (isUrgent) "🚨 " else "⚖️ "}$categoryLabel")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(if (isUrgent) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        ProfilePhotoUtils.decodeBase64ToCircularBitmap(senderPhotoBase64)?.let {
+            builder.setLargeIcon(it)
+        }
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+        }
+    }
 }

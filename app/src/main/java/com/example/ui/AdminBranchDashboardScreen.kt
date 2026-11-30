@@ -6,6 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -36,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -51,6 +55,7 @@ import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
 import com.example.util.DateTimeUtils
 import com.example.util.DutySlotRules
+import com.example.util.PhoneActionButtons
 import com.example.util.ReserveHolderInfo
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -75,7 +80,10 @@ fun AdminBranchDashboardScreen(
     val myLocation by viewModel.myCurrentLocation.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val unreadNotifCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
-    val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
+    val unreadChatCount by viewModel.totalUnreadChatCount.collectAsStateWithLifecycle()
+    val pendingOpenChatHub by viewModel.pendingOpenChatHub.collectAsStateWithLifecycle()
+    val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
+    val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
     val incomingMonitorSession by viewModel.incomingMonitorSession.collectAsStateWithLifecycle()
     val activeStreamingSessionId by com.example.streaming.LiveMonitorService.activeStreamingSessionId.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -100,6 +108,30 @@ fun AdminBranchDashboardScreen(
     var isChatDialogOpen by remember { mutableStateOf(false) }
     var isNotificationsDialogOpen by remember { mutableStateOf(false) }
     var isSendNotificationDialogOpen by remember { mutableStateOf(false) }
+    var isBulletinDialogOpen by remember { mutableStateOf(false) }
+    var isFieldToolkitOpen by remember { mutableStateOf(false) }
+
+    val adminPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.updateOwnProfilePhoto(photoUri = uri, context = context)
+        }
+    }
+
+    LaunchedEffect(pendingOpenChatHub) {
+        if (pendingOpenChatHub) {
+            isChatDialogOpen = true
+            viewModel.consumePendingChatHub()
+        }
+    }
+
+    LaunchedEffect(pendingOpenBulletinBoard) {
+        if (pendingOpenBulletinBoard) {
+            isBulletinDialogOpen = true
+            viewModel.consumePendingBulletinBoard()
+        }
+    }
 
     // Duty Assignment Form State
     var assigningOfficer by remember { mutableStateOf<AppUser?>(null) }
@@ -282,14 +314,19 @@ fun AdminBranchDashboardScreen(
                                 disabledContentColor = Color.White.copy(alpha = 0.7f)
                             ),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("admin_unlock_btn")
                         ) {
                             Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("පාලන අංශය අගුළු හරින්න (Unlock)", fontWeight = FontWeight.Bold)
+                            Text(
+                                "පාලන අංශය අගුළු හරින්න (Unlock)",
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -364,20 +401,19 @@ fun AdminBranchDashboardScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(BadgeGold),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = PoliceNavyDark,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        UserAvatar(
+                            photoBase64 = appUser?.profilePhotoBase64,
+                            displayName = appUser?.displayName?.ifBlank { "Admin" } ?: "Admin",
+                            size = 38.dp,
+                            borderColor = BadgeGold,
+                            showEditBadge = true,
+                            onClick = {
+                                adminPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.testTag("admin_profile_photo_btn")
+                        )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
@@ -410,6 +446,36 @@ fun AdminBranchDashboardScreen(
                         tint = Color(0xFFFCD34D),
                         onClick = { isChatDialogOpen = true }
                     )
+                    IconButton(
+                        onClick = { isBulletinDialogOpen = true },
+                        modifier = Modifier.testTag("admin_bulletins_top_btn")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (unreadBulletinCount > 0) {
+                                    Badge(containerColor = Color(0xFFDC2626)) {
+                                        Text(unreadBulletinCount.toString(), color = Color.White, fontSize = 9.sp)
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Gavel,
+                                contentDescription = "Warrants & Notices",
+                                tint = Color(0xFFFCD34D)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { isFieldToolkitOpen = true },
+                        modifier = Modifier.testTag("admin_toolkit_top_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Handyman,
+                            contentDescription = "Field Toolkit",
+                            tint = Color(0xFFFCD34D)
+                        )
+                    }
                     IconButton(
                         onClick = { isSendNotificationDialogOpen = true },
                         modifier = Modifier.testTag("admin_send_notice_btn")
@@ -512,12 +578,20 @@ fun AdminBranchDashboardScreen(
                                 contentColor = Color(0xFF991B1B)
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("admin_stop_live_monitor_btn")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("admin_stop_live_monitor_btn")
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("නවත්වන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "නවත්වන්න",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -778,6 +852,19 @@ fun AdminBranchDashboardScreen(
             onDismiss = { isChatDialogOpen = false }
         )
     }
+
+    if (isBulletinDialogOpen) {
+        WarrantsNoticesDialog(
+            viewModel = viewModel,
+            onDismiss = { isBulletinDialogOpen = false }
+        )
+    }
+
+    if (isFieldToolkitOpen) {
+        OfficerFieldToolkitDialog(
+            onDismiss = { isFieldToolkitOpen = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -897,23 +984,27 @@ private fun AssignDutyTabContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("රාජකාරි දිනය තෝරන්න", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             text = if (selectedDate == DateTimeUtils.getTodayKey()) "අද ($selectedDate)" else selectedDate,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            color = PoliceThemeColors.navyText
+                            color = PoliceThemeColors.navyText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             onClick = { selectedDate = DateTimeUtils.getTodayKey() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PoliceThemeColors.navyText)
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PoliceThemeColors.navyText),
+                            modifier = Modifier.heightIn(min = 40.dp)
                         ) {
-                            Text("අද", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("අද", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = { datePickerDialog.show() },
@@ -921,12 +1012,13 @@ private fun AssignDutyTabContent(
                                 containerColor = PoliceNavyPrimary,
                                 contentColor = Color.White
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(8.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
                         ) {
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("දින තෝරන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("දින තෝරන්න", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1131,54 +1223,74 @@ private fun AssignDutyTabContent(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = officer.displayName,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        UserAvatar(
+                            photoBase64 = officer.profilePhotoBase64,
+                            displayName = officer.displayName,
+                            size = 42.dp,
+                            showOnlineDot = true,
+                            onlineDotColor = if (officer.isOnDuty && !officer.hideDutyStatus) DutyActiveGreen else Color(0xFF94A3B8)
                         )
-                        Text(
-                            text = "${officer.rank.ifBlank { "Officer" }} • අංකය: ${officer.badgeNumber.ifBlank { "N/A" }}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (assignedToOfficer != null) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = DutyActiveGreen.copy(alpha = 0.16f),
-                                modifier = Modifier.padding(top = 4.dp)
-                            ) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = officer.displayName,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${officer.rank.ifBlank { "Officer" }} • අංකය: ${officer.badgeNumber.ifBlank { "N/A" }}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (assignedToOfficer != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = DutyActiveGreen.copy(alpha = 0.16f),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "පවරා ඇත: ${assignedToOfficer.dutyNature} (${assignedToOfficer.shift})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PoliceThemeColors.greenText,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
                                 Text(
-                                    text = "පවරා ඇත: ${assignedToOfficer.dutyNature} (${assignedToOfficer.shift})",
+                                    text = "තවමත් රාජකාරියක් පවරා නොමැත",
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PoliceThemeColors.greenText,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
-                        } else {
-                            Text(
-                                text = "තවමත් රාජකාරියක් පවරා නොමැත",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         if (officer.phoneNumber.isNotBlank()) {
-                            IconButton(onClick = { onCall(officer.phoneNumber) }) {
-                                Icon(Icons.Default.Call, contentDescription = "Call", tint = PoliceThemeColors.greenText)
-                            }
+                            PhoneActionButtons(
+                                phoneNumber = officer.phoneNumber,
+                                compact = true,
+                                testTagPrefix = "admin_assign_${officer.uid}"
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
                         }
                         Button(
                             onClick = { onAssignDuty(officer, selectedDate, assignedToOfficer) },
@@ -1186,13 +1298,16 @@ private fun AssignDutyTabContent(
                                 containerColor = PoliceNavyPrimary,
                                 contentColor = Color.White
                             ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(8.dp)
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
                         ) {
                             Text(
                                 text = if (assignedToOfficer != null) "වෙනස් කරන්න" else "පවරන්න",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -1304,6 +1419,7 @@ private fun UpcomingScheduleTabContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StationMessTabContent(
     stationMessRecords: List<MessRecord>,
@@ -1401,18 +1517,21 @@ private fun StationMessTabContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        ) {
                             IconButton(
                                 onClick = {
                                     todayOnlyMode = false
                                     onSelectMonth(shiftMonth(selectedMonth, -1))
                                 },
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Month", tint = PoliceThemeColors.navyText)
                             }
@@ -1430,17 +1549,17 @@ private fun StationMessTabContent(
                                     todayOnlyMode = false
                                     onSelectMonth(shiftMonth(selectedMonth, 1))
                                 },
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Month", tint = PoliceThemeColors.navyText)
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             FilterChip(
                                 selected = todayOnlyMode,
                                 onClick = { todayOnlyMode = !todayOnlyMode },
-                                label = { Text("අද", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                label = { Text("අද", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = PoliceNavyPrimary,
                                     selectedLabelColor = Color.White
@@ -1453,11 +1572,12 @@ private fun StationMessTabContent(
                                     contentColor = Color.White
                                 ),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Share", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Share", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1808,11 +1928,20 @@ private fun AssignDutyDialog(
                         },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = PoliceThemeColors.navyText),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
                     ) {
                         Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("ආරම්භය: $startTimeStr", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "ආරම්භය: $startTimeStr",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     OutlinedButton(
                         onClick = {
@@ -1823,11 +1952,20 @@ private fun AssignDutyDialog(
                         },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = PoliceThemeColors.navyText),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
                     ) {
                         Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("අවසානය: $endTimeStr", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "අවසානය: $endTimeStr",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
 
@@ -1873,18 +2011,20 @@ private fun AssignDutyDialog(
                     enabled = dutyNature.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp),
+                        .heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = PoliceNavyPrimary,
                         contentColor = Color.White
                     ),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (isEditing) "වෙනස්කම් සුරකින්න (Update & Notify)" else "රාජකාරිය පවරන්න (Assign & Send Notice)",
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
                     )
                 }
             }

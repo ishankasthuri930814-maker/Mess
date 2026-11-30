@@ -16,6 +16,7 @@ data class StationChatMessage(
     val senderRole: String = "OFFICER", // "OIC", "ADMIN_BRANCH", "OFFICER"
     val senderRank: String = "",
     val senderBadge: String = "",
+    val senderPhotoBase64: String = "",
     val message: String = "",
     val messageType: String = "TEXT", // "TEXT", "AUDIO", "IMAGE", "PDF", "FILE"
     val attachmentName: String = "",

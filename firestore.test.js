@@ -924,6 +924,316 @@ test("OIC and on-duty subordinate enforce strict privacy and permission-scoped r
   );
 });
 
+test("Profile photo, private 1-to-1 chats (<10MB & 48h delete), and group/private calls enforce strict station and participant isolation", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("alice").set({
+      uid: "alice",
+      displayName: "PC Alice",
+      email: "alice@police.lk",
+      role: "OFFICER",
+      status: "APPROVED",
+      oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("bob").set({
+      uid: "bob",
+      displayName: "PC Bob",
+      email: "bob@police.lk",
+      role: "OFFICER",
+      status: "APPROVED",
+      oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("charlie").set({
+      uid: "charlie",
+      displayName: "PC Charlie",
+      email: "charlie@police.lk",
+      role: "OFFICER",
+      status: "APPROVED",
+      oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("kandy_user").set({
+      uid: "kandy_user",
+      displayName: "PC Kandy",
+      email: "kandy@police.lk",
+      role: "OFFICER",
+      status: "APPROVED",
+      oicStationCode: "OIC-KND-9999"
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext("alice").firestore();
+  const bobDb = testEnv.authenticatedContext("bob").firestore();
+  const charlieDb = testEnv.authenticatedContext("charlie").firestore();
+  const kandyDb = testEnv.authenticatedContext("kandy_user").firestore();
+  const now = Date.now() - 1000;
+  const validTime = new Date(now);
+  const expiresFuture = now + 2 * 24 * 60 * 60 * 1000;
+
+  // Alice updates own profilePhotoBase64
+  await assertSucceeds(
+    aliceDb.collection("users").doc("alice").update({
+      profilePhotoBase64: "/9j/4AAQSkZJRg==",
+      updatedAt: validTime
+    })
+  );
+
+  // Private 1-to-1 chat between Alice and Bob
+  const threadId = "alice__bob";
+  await assertSucceeds(
+    aliceDb.collection("private_chats").doc(threadId).set({
+      threadId,
+      participants: ["alice", "bob"],
+      oicStationCode: "OIC-COL-1001",
+      lastMessage: "Report sent",
+      lastSenderUid: "alice",
+      lastSenderName: "PC Alice",
+      lastMessageAtMs: now,
+      updatedAtMs: now
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("private_chats").doc(threadId).collection("messages").doc("pm1").collection("chunks").doc("0000").set({
+      chunkIndex: 0,
+      participants: ["alice", "bob"],
+      oicStationCode: "OIC-COL-1001",
+      senderUid: "alice",
+      expiresAtMs: expiresFuture,
+      data: "JVBERi0xLjQK"
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("private_chats").doc(threadId).collection("messages").doc("pm1").set({
+      threadId,
+      participants: ["alice", "bob"],
+      oicStationCode: "OIC-COL-1001",
+      senderUid: "alice",
+      senderName: "PC Alice",
+      senderRole: "OFFICER",
+      senderRank: "PC",
+      senderBadge: "81234",
+      recipientUid: "bob",
+      message: "",
+      messageType: "FILE",
+      attachmentName: "evidence.zip",
+      attachmentMimeType: "application/zip",
+      attachmentSizeBytes: 512000,
+      attachmentDurationMs: 0,
+      attachmentChunkCount: 1,
+      expiresAtMs: expiresFuture,
+      createdAtMs: now,
+      createdAt: validTime
+    })
+  );
+
+  // Bob (recipient) can read thread, messages, and chunks with array-contains participants
+  await assertSucceeds(bobDb.collection("private_chats").where("participants", "array-contains", "bob").get());
+  await assertSucceeds(
+    bobDb.collection("private_chats").doc(threadId).collection("messages")
+      .where("participants", "array-contains", "bob")
+      .get()
+  );
+  await assertSucceeds(
+    bobDb.collection("private_chats").doc(threadId).collection("messages").doc("pm1").collection("chunks")
+      .where("participants", "array-contains", "bob")
+      .get()
+  );
+
+  // Third user (Charlie) CANNOT read Alice<->Bob private chat!
+  await assertFails(charlieDb.collection("private_chats").doc(threadId).get());
+  await assertFails(
+    charlieDb.collection("private_chats").doc(threadId).collection("messages")
+      .where("participants", "array-contains", "bob")
+      .get()
+  );
+
+  // Station Group Video/Audio Call started by Alice (any officer)
+  await assertSucceeds(
+    aliceDb.collection("station_calls").doc("call1").set({
+      callId: "call1",
+      oicStationCode: "OIC-COL-1001",
+      callScope: "GROUP",
+      callType: "VIDEO",
+      initiatorUid: "alice",
+      initiatorName: "PC Alice",
+      initiatorRole: "OFFICER",
+      targetUid: "",
+      participantUids: ["alice"],
+      activeMemberUids: ["alice"],
+      status: "RINGING",
+      lowDataMode: true,
+      createdAtMs: now,
+      updatedAtMs: now,
+      expiresAtMs: now + 3600000,
+      createdAt: validTime
+    })
+  );
+
+  // Bob answers group call & publishes participant + audio slot (with 24000 Hz sampleRate) + video slot
+  await assertSucceeds(
+    bobDb.collection("station_calls").doc("call1").update({
+      status: "ACTIVE",
+      participantUids: ["alice", "bob"],
+      activeMemberUids: ["alice", "bob"],
+      updatedAtMs: Date.now()
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("station_calls").doc("call1").collection("participants").doc("bob").set({
+      uid: "bob",
+      oicStationCode: "OIC-COL-1001",
+      displayName: "PC Bob",
+      role: "OFFICER",
+      rank: "PC",
+      badgeNumber: "81235",
+      state: "JOINED",
+      isMuted: false,
+      isCameraOn: true,
+      updatedAtMs: Date.now()
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("station_calls").doc("call1").collection("audio_slots").doc("bob_0").set({
+      uid: "bob",
+      oicStationCode: "OIC-COL-1001",
+      slotIndex: 0,
+      seq: 1,
+      adpcmBase64: "AAAA",
+      sampleRate: 24000,
+      sampleCount: 4800,
+      timestampMs: Date.now()
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("station_calls").doc("call1").collection("video_slots").doc("bob").set({
+      uid: "bob",
+      oicStationCode: "OIC-COL-1001",
+      seq: 1,
+      jpegBase64: "/9j/4AAQSkZJRg==",
+      width: 360,
+      height: 480,
+      timestampMs: Date.now()
+    })
+  );
+
+  // Same-station Charlie can read call, while cross-station Kandy user CANNOT
+  await assertSucceeds(
+    charlieDb.collection("station_calls").where("oicStationCode", "==", "OIC-COL-1001").get()
+  );
+  await assertSucceeds(
+    charlieDb.collection("station_calls").doc("call1").collection("audio_slots")
+      .where("oicStationCode", "==", "OIC-COL-1001")
+      .get()
+  );
+  await assertFails(kandyDb.collection("station_calls").doc("call1").get());
+  await assertFails(
+    kandyDb.collection("station_calls").doc("call1").collection("video_slots")
+      .where("oicStationCode", "==", "OIC-COL-1001")
+      .get()
+  );
+});
+
+test("Any station member can publish Warrant/Notice PDFs & images to station_bulletins with station isolation", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("oic_col").set({
+      uid: "oic_col", displayName: "OIC Colombo", email: "oic@police.lk",
+      role: "OIC", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("alice").set({
+      uid: "alice", displayName: "PC Alice", email: "alice@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("bob").set({
+      uid: "bob", displayName: "PC Bob", email: "bob@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("kandy_officer").set({
+      uid: "kandy_officer", displayName: "PC Kandy", email: "kandy@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-KND-9999"
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext("alice").firestore();
+  const bobDb = testEnv.authenticatedContext("bob").firestore();
+  const kandyDb = testEnv.authenticatedContext("kandy_officer").firestore();
+  const now = Date.now();
+  const validTime = new Date(now - 1000);
+
+  // Alice (regular officer) publishes a Warrant with PDF chunk
+  await assertSucceeds(
+    aliceDb.collection("station_bulletins").doc("b1").collection("chunks").doc("0000").set({
+      chunkIndex: 0,
+      oicStationCode: "OIC-COL-1001",
+      senderUid: "alice",
+      data: "JVBERi0xLjQK"
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("station_bulletins").doc("b1").set({
+      oicStationCode: "OIC-COL-1001",
+      category: "WARRANT",
+      title: "MC Colombo Open Warrant #4412",
+      referenceNumber: "MC/4412/2026",
+      description: "Suspect wanted for arrest",
+      priority: "URGENT",
+      warrantStatus: "ACTIVE",
+      attachmentType: "PDF",
+      attachmentName: "warrant_4412.pdf",
+      attachmentMimeType: "application/pdf",
+      attachmentSizeBytes: 256000,
+      attachmentChunkCount: 1,
+      senderUid: "alice",
+      senderName: "PC Alice",
+      senderRole: "OFFICER",
+      senderRank: "PC",
+      senderBadge: "81234",
+      createdAtMs: now,
+      updatedAtMs: now,
+      createdAt: validTime
+    })
+  );
+
+  // Same-station Bob can read bulletin & its chunks, and mark Warrant as EXECUTED
+  await assertSucceeds(
+    bobDb.collection("station_bulletins").where("oicStationCode", "==", "OIC-COL-1001").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("station_bulletins").doc("b1").collection("chunks")
+      .where("oicStationCode", "==", "OIC-COL-1001").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("station_bulletins").doc("b1").update({
+      warrantStatus: "EXECUTED",
+      updatedAtMs: Date.now()
+    })
+  );
+
+  // Bob cannot delete Alice's bulletin (only sender or OIC can)
+  await assertFails(bobDb.collection("station_bulletins").doc("b1").delete());
+
+  // Cross-station Kandy user CANNOT read or publish to Colombo station_bulletins
+  await assertFails(
+    kandyDb.collection("station_bulletins").where("oicStationCode", "==", "OIC-COL-1001").get()
+  );
+  await assertFails(
+    kandyDb.collection("station_bulletins").doc("b_evil").set({
+      oicStationCode: "OIC-COL-1001",
+      category: "IMPORTANT_NOTICE",
+      title: "Fake Notice",
+      priority: "NORMAL",
+      warrantStatus: "INFO",
+      attachmentType: "NONE",
+      senderUid: "kandy_officer",
+      senderName: "PC Kandy",
+      senderRole: "OFFICER",
+      createdAtMs: now,
+      createdAt: validTime
+    })
+  );
+});
+
+
+
 
 
 

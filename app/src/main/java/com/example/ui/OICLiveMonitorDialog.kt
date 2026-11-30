@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,8 +35,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mic
@@ -101,6 +104,7 @@ fun OICLiveMonitorDialog(
     val monitorMode by viewModel.oicMonitorMode.collectAsStateWithLifecycle()
     val liveError by viewModel.oicLiveError.collectAsStateWithLifecycle()
     val audioLevel by viewModel.oicLiveAudioLevel.collectAsStateWithLifecycle()
+    val audioSampleRateHz by viewModel.oicLiveAudioSampleRateHz.collectAsStateWithLifecycle()
     val subordinates by viewModel.subordinates.collectAsStateWithLifecycle()
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
 
@@ -330,19 +334,17 @@ fun OICLiveMonitorDialog(
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .alpha(if (isStreamingThis) liveDotAlpha else 1f)
-                                            .clip(CircleShape)
-                                            .background(
-                                                when {
-                                                    isStreamingThis -> Color(0xFFEF4444)
-                                                    isOnDutyReady -> Color(0xFF22C55E)
-                                                    officer.isOnDuty && !officer.hideDutyStatus -> DutyOffOrange
-                                                    else -> Color(0xFF64748B)
-                                                }
-                                            )
+                                    UserAvatar(
+                                        photoBase64 = officer.profilePhotoBase64,
+                                        displayName = officer.displayName.ifBlank { officer.badgeNumber },
+                                        size = 28.dp,
+                                        borderColor = when {
+                                            isStreamingThis -> Color(0xFFEF4444)
+                                            isOnDutyReady -> Color(0xFF22C55E)
+                                            else -> Color(0xFF475569)
+                                        },
+                                        showOnlineDot = officer.isOnDuty && !officer.hideDutyStatus,
+                                        onlineDotColor = if (isStreamingThis) Color(0xFFEF4444) else Color(0xFF22C55E)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Column(modifier = Modifier.weight(1f, fill = false)) {
@@ -399,22 +401,34 @@ fun OICLiveMonitorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = officerDisplayName,
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UserAvatar(
+                                photoBase64 = targetOfficer?.profilePhotoBase64,
+                                displayName = officerDisplayName,
+                                size = 36.dp,
+                                borderColor = BadgeGold
                             )
-                            Text(
-                                text = officerSub,
-                                color = Color(0xFF94A3B8),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = officerDisplayName,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = officerSub,
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         if (readyOnDutyMembers.size > 1) {
@@ -433,13 +447,13 @@ fun OICLiveMonitorDialog(
                                         contentColor = Color.White
                                     ),
                                     shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     modifier = Modifier
-                                        .height(34.dp)
+                                        .heightIn(min = 38.dp)
                                         .testTag("oic_live_prev_officer_btn")
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "පෙර නිලධාරියා", modifier = Modifier.size(18.dp))
-                                    Text("පෙර", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("පෙර", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                 }
                                 FilledTonalButton(
                                     onClick = {
@@ -451,12 +465,12 @@ fun OICLiveMonitorDialog(
                                         contentColor = Color.White
                                     ),
                                     shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     modifier = Modifier
-                                        .height(34.dp)
+                                        .heightIn(min = 38.dp)
                                         .testTag("oic_live_next_officer_btn")
                                 ) {
-                                    Text("ඊළඟ", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("ඊළඟ", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "ඊළඟ නිලධාරියා", modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -494,7 +508,10 @@ fun OICLiveMonitorDialog(
                                         text = label,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -614,23 +631,14 @@ fun OICLiveMonitorDialog(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(38.dp)
-                                                                .clip(CircleShape)
-                                                                .background(
-                                                                    if (canLaunch) DutyActiveGreen.copy(alpha = 0.2f)
-                                                                    else Color(0xFF1E293B)
-                                                                ),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Person,
-                                                                contentDescription = null,
-                                                                tint = if (canLaunch) Color(0xFF4ADE80) else Color(0xFF64748B),
-                                                                modifier = Modifier.size(21.dp)
-                                                            )
-                                                        }
+                                                        UserAvatar(
+                                                            photoBase64 = officer.profilePhotoBase64,
+                                                            displayName = officer.displayName.ifBlank { officer.badgeNumber },
+                                                            size = 40.dp,
+                                                            borderColor = if (canLaunch) Color(0xFF4ADE80) else Color(0xFF334155),
+                                                            showOnlineDot = isDutyVisible,
+                                                            onlineDotColor = Color(0xFF22C55E)
+                                                        )
                                                         Spacer(modifier = Modifier.width(10.dp))
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(
@@ -666,12 +674,12 @@ fun OICLiveMonitorDialog(
                                                                 shape = RoundedCornerShape(10.dp),
                                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                                                 modifier = Modifier
-                                                                    .height(36.dp)
+                                                                    .heightIn(min = 40.dp)
                                                                     .testTag("oic_stage_play_${officer.uid}")
                                                             ) {
                                                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                                                 Spacer(modifier = Modifier.width(3.dp))
-                                                                Text("නරඹන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                                Text("නරඹන්න", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                                             }
                                                         } else {
                                                             Surface(
@@ -705,12 +713,12 @@ fun OICLiveMonitorDialog(
                                                                         contentColor = Color(0xFF93C5FD)
                                                                     ),
                                                                     shape = RoundedCornerShape(8.dp),
-                                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                                    modifier = Modifier.weight(1f).height(32.dp)
+                                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                                    modifier = Modifier.weight(1f).heightIn(min = 38.dp)
                                                                 ) {
                                                                     Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(14.dp))
                                                                     Spacer(modifier = Modifier.width(4.dp))
-                                                                    Text("Cam පමණි", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                                    Text("Cam පමණි", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                                                 }
                                                             }
                                                             if (officer.hasMicPermission) {
@@ -723,12 +731,12 @@ fun OICLiveMonitorDialog(
                                                                         contentColor = Color(0xFF86EFAC)
                                                                     ),
                                                                     shape = RoundedCornerShape(8.dp),
-                                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                                    modifier = Modifier.weight(1f).height(32.dp)
+                                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                                    modifier = Modifier.weight(1f).heightIn(min = 38.dp)
                                                                 ) {
                                                                     Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(14.dp))
                                                                     Spacer(modifier = Modifier.width(4.dp))
-                                                                    Text("Mic පමණි", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                                    Text("Mic පමණි", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                                                 }
                                                             }
                                                         }
@@ -914,13 +922,27 @@ fun OICLiveMonitorDialog(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
+                            if (activeSession.requestedAudio) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFF064E3B).copy(alpha = 0.85f)
+                                ) {
+                                    Text(
+                                        text = "${audioSampleRateHz / 1000} kHz HD",
+                                        color = Color(0xFF86EFAC),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                             if (activeSession.requestedCamera) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = Color.Black.copy(alpha = 0.65f)
                                 ) {
                                     Text(
-                                        text = if (activeSession.lensFacing == "FRONT") "ඉදිරිපස Cam" else "පසුපස Cam",
+                                        text = if (activeSession.lensFacing == "FRONT") "ඉදිරිපස" else "පසුපස",
                                         color = Color.White,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -963,106 +985,150 @@ fun OICLiveMonitorDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // 5. Bottom Player Controls Bar
-                Row(
+                // 5. Bottom Player Controls Bar (2 clean rows when Camera active so labels never squish)
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (activeSession != null && activeSession.requestedCamera && activeSession.status != "ENDED") {
-                        FilledTonalButton(
-                            onClick = { viewModel.switchOicMonitorCamera() },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = Color(0xFF1E293B),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("oic_live_switch_cam_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Cameraswitch, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (activeSession.lensFacing == "FRONT") "පසුපස" else "ඉදිරිපස",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
+                            FilledTonalButton(
+                                onClick = { viewModel.switchOicMonitorCamera() },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = Color(0xFF1E293B),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp)
+                                    .testTag("oic_live_switch_cam_btn")
+                            ) {
+                                Icon(Icons.Default.Cameraswitch, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (activeSession.lensFacing == "FRONT") "පසුපස කැමරාව" else "ඉදිරිපස කැමරාව",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = { viewModel.toggleOicLiveLowDataMode() },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (activeSession.lowDataMode) Color(0xFFF59E0B).copy(alpha = 0.25f) else Color(0xFF1E293B),
+                                    contentColor = if (activeSession.lowDataMode) Color(0xFFFDE68A) else Color(0xFFCBD5E1)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp)
+                                    .testTag("oic_live_low_data_btn")
+                            ) {
+                                Icon(Icons.Default.DataSaverOn, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (activeSession.lowDataMode) "Low Data" else "HD Video",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
 
-                    if (activeSession != null && activeSession.requestedAudio && activeSession.status != "ENDED") {
-                        FilledTonalButton(
-                            onClick = { viewModel.toggleOicMonitorMute() },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (isMuted) DutyOffOrange.copy(alpha = 0.25f) else Color(0xFF1E293B),
-                                contentColor = if (isMuted) Color(0xFFFDBA74) else Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("oic_live_mute_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (isMuted) "ශබ්දය" else "නිහඬ",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (activeSession != null && activeSession.requestedAudio && activeSession.status != "ENDED") {
+                            FilledTonalButton(
+                                onClick = { viewModel.toggleOicMonitorMute() },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (isMuted) DutyOffOrange.copy(alpha = 0.25f) else Color(0xFF1E293B),
+                                    contentColor = if (isMuted) Color(0xFFFDBA74) else Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp)
+                                    .testTag("oic_live_mute_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isMuted) "ශබ්දය දමන්න" else "නිහඬ කරන්න",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
-                    }
 
-                    if (activeSession != null) {
-                        Button(
-                            onClick = { viewModel.disconnectCurrentOicMonitor() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFDC2626),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("oic_live_end_btn")
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (activeSession.status == "ENDED") "ලැයිස්තුවට" else "නවත්වන්න",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    } else {
-                        Button(
-                            onClick = { viewModel.stopOicLiveMonitor() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF1E293B),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("oic_live_end_btn")
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Player වසන්න",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        if (activeSession != null) {
+                            Button(
+                                onClick = { viewModel.disconnectCurrentOicMonitor() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFDC2626),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp)
+                                    .testTag("oic_live_end_btn")
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (activeSession.status == "ENDED") "ලැයිස්තුවට" else "නවත්වන්න",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = { viewModel.stopOicLiveMonitor() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1E293B),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 46.dp)
+                                    .testTag("oic_live_end_btn")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Player වසන්න",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }

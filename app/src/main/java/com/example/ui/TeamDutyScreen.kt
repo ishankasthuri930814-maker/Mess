@@ -46,6 +46,7 @@ import com.example.data.TeamDutyMember
 import com.example.data.TeamDutySession
 import com.example.ui.theme.*
 import com.example.util.DateTimeUtils
+import com.example.util.PhoneActionButtons
 import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -260,9 +261,10 @@ fun TeamDutyScreen(
                         Button(
                             onClick = { isScannerOpen = true },
                             enabled = !isJoiningSession,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("scan_team_qr_btn"),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = DutyActiveGreen,
@@ -272,7 +274,11 @@ fun TeamDutyScreen(
                         ) {
                             Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("QR කේතය ස්කෑන් කරන්න (Scan QR)", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "QR කේතය ස්කෑන් කරන්න (Scan QR)",
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -305,9 +311,15 @@ fun TeamDutyScreen(
                                 },
                                 enabled = manualJoinCode.isNotBlank() && !isJoiningSession,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(52.dp)
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 52.dp)
                             ) {
-                                Text("එක්වන්න", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "එක්වන්න",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -423,9 +435,10 @@ fun TeamDutyScreen(
                                 )
                             },
                             enabled = dutyNature.isNotBlank() && !isStartingSession,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .heightIn(min = 50.dp)
                                 .testTag("start_team_duty_btn"),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = PoliceNavyPrimary,
@@ -438,7 +451,11 @@ fun TeamDutyScreen(
                             } else {
                                 Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("කණ්ඩායම් රාජකාරිය අරඹා QR සාදන්න", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "කණ්ඩායම් රාජකාරිය අරඹා QR සාදන්න",
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
                             }
                         }
                     }
@@ -537,12 +554,15 @@ fun TeamDutyScreen(
                     ) {
                         OutlinedButton(
                             onClick = { launchIncidentCamera() },
-                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("කැමරාවෙන් ගන්න", fontSize = 12.sp)
+                            Text("කැමරාවෙන් ගන්න", fontSize = 12.sp, textAlign = TextAlign.Center)
                         }
                         OutlinedButton(
                             onClick = {
@@ -550,12 +570,15 @@ fun TeamDutyScreen(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
-                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ගැලරියෙන් තෝරන්න", fontSize = 12.sp)
+                            Text("ගැලරියෙන් තෝරන්න", fontSize = 12.sp, textAlign = TextAlign.Center)
                         }
                     }
 
@@ -579,9 +602,10 @@ fun TeamDutyScreen(
                             )
                         },
                         enabled = (noteTitle.isNotBlank() || noteDetails.isNotBlank() || incidentPhotoUri != null) && !isSavingIncident,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("save_team_incident_btn"),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = DutyActiveGreen,
@@ -594,7 +618,11 @@ fun TeamDutyScreen(
                         } else {
                             Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Local Storage හි සුරකින්න (Save Note & Photo)", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Local Storage හි සුරකින්න (Save Note & Photo)",
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
@@ -908,12 +936,11 @@ private fun ActiveTeamDutyCard(
                         )
                     }
                     if (member.phoneNumber.isNotBlank()) {
-                        IconButton(
-                            onClick = { onDialMember(member.phoneNumber) },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(Icons.Default.Call, contentDescription = "Call Member", tint = PoliceThemeColors.greenText)
-                        }
+                        PhoneActionButtons(
+                            phoneNumber = member.phoneNumber,
+                            compact = true,
+                            testTagPrefix = "team_member_${member.uid}"
+                        )
                     }
                 }
             }
@@ -923,9 +950,10 @@ private fun ActiveTeamDutyCard(
             if (isLeader) {
                 Button(
                     onClick = onEndAsLeader,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("end_team_duty_btn"),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -935,7 +963,12 @@ private fun ActiveTeamDutyCard(
                 ) {
                     Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("කණ්ඩායම් රාජකාරිය අවසන් කරන්න (සැම ඉවත් වේ)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(
+                        text = "කණ්ඩායම් රාජකාරිය අවසන් කරන්න (සැම ඉවත් වේ)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
                 }
             } else {
                 Surface(
@@ -954,10 +987,16 @@ private fun ActiveTeamDutyCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = onLeaveAsMember,
-                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("මම පමණක් ඉවත් වන්න (Leave Team Duty)")
+                    Text(
+                        text = "මම පමණක් ඉවත් වන්න (Leave Team Duty)",
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
