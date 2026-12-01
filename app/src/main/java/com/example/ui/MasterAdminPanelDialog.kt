@@ -41,11 +41,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import com.example.R
 import com.example.data.AppUser
 import com.example.ui.theme.*
 import com.example.util.ExportDownloadResult
 import com.example.util.MasterExportHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 @Composable
 fun MasterAdminPasswordDialog(
@@ -196,8 +203,9 @@ fun MasterAdminPanelDialog(
     if (!isDialogOpen) return
 
     val context = LocalContext.current
+    val hostActivity = remember(context) { (context as? ComponentActivity) ?: context.findActivity() as? ComponentActivity }
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(hostActivity ?: context) { CredentialManager.create(hostActivity ?: context) }
 
     val fbUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val isSyncingSession by viewModel.isMasterSyncingSession.collectAsStateWithLifecycle()
@@ -226,48 +234,7 @@ fun MasterAdminPanelDialog(
     var userToDelete by remember { mutableStateOf<AppUser?>(null) }
     var lastExportResult by remember { mutableStateOf<ExportDownloadResult?>(null) }
     var authSignInError by remember { mutableStateOf<String?>(null) }
-    var authSignInLoading by remember(fbUser == null) { mutableStateOf(fbUser == null) }
-    var autoConnectAttempted by remember(isDialogOpen) { mutableStateOf(false) }
-
-    LaunchedEffect(isDialogOpen, fbUser) {
-        if (isDialogOpen && fbUser == null && !autoConnectAttempted) {
-            autoConnectAttempted = true
-            authSignInLoading = true
-            authSignInError = null
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                scope = scope,
-                onAuthSuccess = {
-                    authSignInLoading = false
-                    viewModel.markSignedInFromMasterVault()
-                    viewModel.syncMasterSessionAfterSignIn()
-                },
-                onUnauthenticated = {
-                    launchGoogleSignIn(
-                        context = context,
-                        credentialManager = credentialManager,
-                        scope = scope,
-                        onAuthSuccess = {
-                            authSignInLoading = false
-                            viewModel.markSignedInFromMasterVault()
-                            viewModel.syncMasterSessionAfterSignIn()
-                        },
-                        onAuthError = { err ->
-                            authSignInLoading = false
-                            authSignInError = err
-                        },
-                        onAuthCancelled = {
-                            authSignInLoading = false
-                        }
-                    )
-                }
-            )
-        } else if (fbUser != null) {
-            authSignInLoading = false
-            authSignInError = null
-        }
-    }
+    var authSignInLoading by remember { mutableStateOf(false) }
 
     val distinctStations = remember(allUsers, allVehicles) {
         (allUsers.mapNotNull { it.oicStationCode?.trim()?.uppercase() } + allVehicles.keys.map { it.trim().uppercase() })
@@ -293,11 +260,11 @@ fun MasterAdminPanelDialog(
 
     val usersByUid = remember(allUsers) { allUsers.associateBy { it.uid } }
 
-    Dialog(
-        onDismissRequest = { viewModel.dismissMasterAdminDialog() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
+    BackHandler {
+        viewModel.dismissMasterAdminDialog()
+    }
+
+    Surface(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -376,7 +343,7 @@ fun MasterAdminPanelDialog(
                     }
                 }
 
-                // Auto-connecting or fallback Google Sign-In when entered from unauthenticated portal
+                // Require authentication for Master Vault access
                 if (fbUser == null) {
                     Box(
                         modifier = Modifier
@@ -402,47 +369,62 @@ fun MasterAdminPanelDialog(
                                         modifier = Modifier.size(42.dp)
                                     )
                                     Text(
-                                        text = "Google ගිණුම සම්බන්ධ කරමින්...",
+                                        text = "සම්බන්ධ කරමින්...",
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
-                                        text = "Master Admin (ishankasthuri930814@gmail.com) ගිණුම ස්වයංක්‍රීයව පරීක්ෂා කෙරේ.",
+                                        text = "Master Admin (ishankasthuri930814@gmail.com) ගිණුම පරීක්ෂා කෙරේ.",
                                         fontSize = 12.sp,
                                         color = Color(0xFFCBD5E1),
                                         textAlign = TextAlign.Center
                                     )
                                 } else {
-                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = BadgeGoldBright, modifier = Modifier.size(44.dp))
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = BadgeGoldBright, modifier = Modifier.size(48.dp))
                                     Text(
                                         text = "Cloud Master Vault සම්බන්ධ කරන්න",
-                                        fontSize = 17.sp,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = Color.White,
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
-                                        text = "මුරපදය නිවැරදියි. Firebase Cloud දත්ත සියල්ල කියවීමට ඔබගේ Google ගිණුම (ishankasthuri930814@gmail.com) තෝරන්න.",
-                                        fontSize = 12.5.sp,
+                                        text = "මුරපදය නිවැරදියි! Firebase Cloud දත්ත සියල්ල කියවීමට සහ පාලනය කිරීමට ඔබගේ Google ගිණුම (ishankasthuri930814@gmail.com) තෝරා සම්බන්ධ වන්න.",
+                                        fontSize = 13.sp,
                                         color = Color(0xFFCBD5E1),
                                         textAlign = TextAlign.Center
                                     )
                                     if (authSignInError != null) {
-                                        Text(authSignInError!!, color = Color(0xFFFCA5A5), fontSize = 12.sp, textAlign = TextAlign.Center)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = authSignInError!!,
+                                                color = Color(0xFFFCA5A5),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
                                     }
+
                                     Button(
                                         onClick = {
                                             authSignInLoading = true
                                             authSignInError = null
                                             launchGoogleSignIn(
-                                                context = context,
+                                                context = hostActivity ?: context,
                                                 credentialManager = credentialManager,
                                                 scope = scope,
                                                 onAuthSuccess = {
                                                     authSignInLoading = false
-                                                    viewModel.markSignedIn()
+                                                    viewModel.markSignedInFromMasterVault()
                                                     viewModel.syncMasterSessionAfterSignIn()
                                                 },
                                                 onAuthError = { err ->
@@ -453,9 +435,14 @@ fun MasterAdminPanelDialog(
                                             )
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = BadgeGoldBright, contentColor = PoliceNavyDark),
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .testTag("master_vault_google_signin_btn")
                                     ) {
-                                        Text("Google සමඟ Master Vault සක්‍රීය කරන්න", fontWeight = FontWeight.ExtraBold)
+                                        Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(22.dp))
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text("Google සමඟ Master Vault සක්‍රීය කරන්න", fontWeight = FontWeight.ExtraBold, fontSize = 14.5.sp)
                                     }
                                 }
                             }
@@ -809,7 +796,6 @@ fun MasterAdminPanelDialog(
                 }
             }
         }
-    }
 
     editingUser?.let { target ->
         MasterEditUserDialog(

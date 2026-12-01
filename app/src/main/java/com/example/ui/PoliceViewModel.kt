@@ -6009,7 +6009,11 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
     }
 
     fun dismissMasterAdminDialog() {
-        _isMasterAdminDialogOpen.value = false
+        if (signedInInsideMasterVault && _appUser.value == null) {
+            lockMasterControl()
+        } else {
+            _isMasterAdminDialogOpen.value = false
+        }
     }
 
     fun unlockMasterControl(

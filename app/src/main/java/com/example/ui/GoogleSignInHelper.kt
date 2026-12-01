@@ -107,35 +107,88 @@ fun launchGoogleSignIn(
 ) {
     scope.launch {
         try {
-            val targetContext = context.findActivity() ?: context
-            val clientId = resolveDefaultWebClientId(context)
+            val targetActivity = (context as? Activity) ?: context.findActivity()
+            if (targetActivity == null) {
+                Log.e("Auth", "Cannot launch Google Sign-In: Active Activity context not found")
+                onAuthError("ක්‍රියාකාරී Activity context හමු නොවීය. කරුණාකර නැවත උත්සාහ කරන්න.")
+                return@launch
+            }
+            val clientId = resolveDefaultWebClientId(targetActivity)
             if (clientId == null) {
-                onAuthError("Firebase වින්‍යාසය (google-services.json) සොයාගත නොහැක.")
+                onAuthError("Firebase වින්‍යාසය (default_web_client_id) සොයාගත නොහැක.")
                 return@launch
             }
 
-            val googleIdOption = GetSignInWithGoogleOption.Builder(clientId).build()
+            var idToken: String? = null
 
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
-                .build()
+            // Primary attempt: GetSignInWithGoogleOption
+            try {
+                val googleIdOption = GetSignInWithGoogleOption.Builder(clientId).build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
+                val result = credentialManager.getCredential(
+                    request = request,
+                    context = targetActivity
+                )
+                val credential = result.credential
+                if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                }
+            } catch (e: GetCredentialCancellationException) {
+                val detail = e.message?.trim().orEmpty()
+                Log.w("Auth", "GetSignInWithGoogleOption cancelled/dropped: $detail", e)
+                if (detail.contains("16") || detail.contains("10") || detail.contains("DEVELOPER_ERROR") || detail.contains("reauth", ignoreCase = true)) {
+                    onAuthError("Google Play Services දෝෂයකි ($detail). කරුණාකර Play Services යාවත්කාලීන කර නැවත උත්සාහ කරන්න.")
+                    return@launch
+                }
+                val isExplicitUserDismiss = detail.contains("user cancel", ignoreCase = true) || detail.contains("TYPE_USER_CANCELED", ignoreCase = true) || detail.contains("28436")
+                if (!isExplicitUserDismiss) {
+                    // Try GetGoogleIdOption fallback
+                    try {
+                        val fallbackOption = GetGoogleIdOption.Builder()
+                            .setServerClientId(clientId)
+                            .setFilterByAuthorizedAccounts(false)
+                            .setAutoSelectEnabled(false)
+                            .build()
+                        val fallbackRequest = GetCredentialRequest.Builder()
+                            .addCredentialOption(fallbackOption)
+                            .build()
+                        val fallbackResult = credentialManager.getCredential(
+                            request = fallbackRequest,
+                            context = targetActivity
+                        )
+                        val cred2 = fallbackResult.credential
+                        if (cred2 is CustomCredential && cred2.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                            idToken = GoogleIdTokenCredential.createFrom(cred2.data).idToken
+                        }
+                    } catch (e2: GetCredentialCancellationException) {
+                        val msg2 = e2.message?.trim().orEmpty()
+                        Log.w("Auth", "GetGoogleIdOption fallback also cancelled: $msg2", e2)
+                        if (msg2.contains("16") || msg2.contains("10") || msg2.contains("DEVELOPER_ERROR")) {
+                            onAuthError("Google Play Services දෝෂයකි ($msg2).")
+                            return@launch
+                        } else if (msg2.isNotBlank() && !msg2.contains("user cancel", ignoreCase = true) && !msg2.contains("TYPE_USER_CANCELED", ignoreCase = true)) {
+                            onAuthError("Google Sign-In අසාර්ථක විය ($msg2).")
+                            return@launch
+                        } else {
+                            onAuthCancelled()
+                            return@launch
+                        }
+                    }
+                } else {
+                    onAuthCancelled()
+                    return@launch
+                }
+            }
 
-            val result = credentialManager.getCredential(
-                request = request,
-                context = targetContext
-            )
-
-            val credential = result.credential
-            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                val authCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+            if (idToken != null) {
+                val authCredential = GoogleAuthProvider.getCredential(idToken, null)
                 Firebase.auth.signInWithCredential(authCredential).await()
                 onAuthSuccess()
             } else {
-                onAuthError("වලංගු නොවන Google සහතිකයකි.")
+                onAuthError("Google ID Token ලබාගැනීමට නොහැකි විය.")
             }
-        } catch (e: GetCredentialCancellationException) {
-            onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.e("Auth", "No credential available", e)
             onAuthError("දුරකථනයේ Google ගිණුමක් හමු නොවීය. කරුණාකර ඔබගේ දුරකථනයේ Google ගිණුමකට ලොග් වී නැවත උත්සාහ කරන්න.")

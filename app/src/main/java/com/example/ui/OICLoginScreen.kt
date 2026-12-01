@@ -222,14 +222,6 @@ fun OICLoginScreen(
                         }
                     }
 
-                    EmailPasswordAuthSection(
-                        isDarkCard = true,
-                        isLoadingExternal = isLoading,
-                        onLoadingChange = { isLoading = it },
-                        onErrorChange = { errorMessage = it },
-                        onAuthSuccess = onLoginSuccess
-                    )
-
                     Spacer(modifier = Modifier.height(12.dp))
 
                     TextButton(onClick = onBack) {
