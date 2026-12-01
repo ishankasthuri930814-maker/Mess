@@ -21,6 +21,7 @@ object NotificationHelper {
     const val CHANNEL_ID_CHAT = "police_chat_messages_channel"
     const val CHANNEL_ID_CALLS = "police_calls_channel"
     const val CHANNEL_ID_LIVE_MONITOR = "police_live_monitor_req_channel"
+    const val CHANNEL_ID_SYNC = "police_notif_sync_channel"
 
     fun createNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -66,6 +67,18 @@ object NotificationHelper {
                 vibrationPattern = longArrayOf(0, 500, 250, 500, 250, 500)
             }
             manager.createNotificationChannel(callChannel)
+
+            val syncChannel = NotificationChannel(
+                CHANNEL_ID_SYNC,
+                "සජීවී පණිවිඩ සබඳතාව (Background Message Sync)",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "යෙදුම වසා තිබියදී පවා නව පණිවිඩ හා දැනුම්දීම් ලබාගැනීමේ සේවාව"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+            }
+            manager.createNotificationChannel(syncChannel)
         }
     }
 
@@ -93,7 +106,7 @@ object NotificationHelper {
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("open_bulletin_board", true)
+            putExtra("open_notifications_inbox", true)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

@@ -1,18 +1,27 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -32,18 +41,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.AppUser
 import com.example.data.DutyAssignment
 import com.example.data.MessRecord
@@ -66,7 +82,8 @@ import java.util.Locale
 fun AdminBranchDashboardScreen(
     viewModel: PoliceViewModel,
     isDarkTheme: Boolean = false,
-    onToggleDarkMode: () -> Unit = {}
+    onToggleDarkMode: () -> Unit = {},
+    onSecretMasterTap: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
@@ -84,9 +101,27 @@ fun AdminBranchDashboardScreen(
     val pendingOpenChatHub by viewModel.pendingOpenChatHub.collectAsStateWithLifecycle()
     val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
     val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
+    val pendingOpenNotificationsInbox by viewModel.pendingOpenNotificationsInbox.collectAsStateWithLifecycle()
+    val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
     val incomingMonitorSession by viewModel.incomingMonitorSession.collectAsStateWithLifecycle()
     val activeStreamingSessionId by com.example.streaming.LiveMonitorService.activeStreamingSessionId.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Granted or denied gracefully */ }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(incomingMonitorSession?.sessionId, incomingMonitorSession?.status, appUser?.isOnDuty) {
         val sess = incomingMonitorSession
@@ -116,6 +151,17 @@ fun AdminBranchDashboardScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.updateOwnProfilePhoto(photoUri = uri, context = context)
+        }
+    }
+
+    LaunchedEffect(isNotificationsDialogOpen) {
+        viewModel.setNotificationsDialogOpen(isNotificationsDialogOpen)
+    }
+
+    LaunchedEffect(pendingOpenNotificationsInbox) {
+        if (pendingOpenNotificationsInbox) {
+            isNotificationsDialogOpen = true
+            viewModel.consumePendingNotificationsInbox()
         }
     }
 
@@ -231,10 +277,25 @@ fun AdminBranchDashboardScreen(
                         modifier = Modifier.padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        var lockTapCount by remember { mutableIntStateOf(0) }
+                        var lastLockTapMs by remember { mutableLongStateOf(0L) }
+                        val lockInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
                                 .size(64.dp)
-                                .background(BadgeGold.copy(alpha = 0.2f), CircleShape),
+                                .background(BadgeGold.copy(alpha = 0.2f), CircleShape)
+                                .clickable(
+                                    interactionSource = lockInteraction,
+                                    indication = null
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    lockTapCount = if (now - lastLockTapMs <= 4000L) lockTapCount + 1 else 1
+                                    lastLockTapMs = now
+                                    if (lockTapCount >= 7) {
+                                        lockTapCount = 0
+                                        onSecretMasterTap()
+                                    }
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -414,18 +475,40 @@ fun AdminBranchDashboardScreen(
                             },
                             modifier = Modifier.testTag("admin_profile_photo_btn")
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        var adminTitleTaps by remember { mutableIntStateOf(0) }
+                        var adminLastTapMs by remember { mutableLongStateOf(0L) }
+                        val titleInteraction = remember { MutableInteractionSource() }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable(
+                                    interactionSource = titleInteraction,
+                                    indication = null
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    adminTitleTaps = if (now - adminLastTapMs <= 4000L) adminTitleTaps + 1 else 1
+                                    adminLastTapMs = now
+                                    if (adminTitleTaps >= 7) {
+                                        adminTitleTaps = 0
+                                        onSecretMasterTap()
+                                    }
+                                }
+                        ) {
                             Text(
-                                text = "පාලන අංශය (Admin Branch)",
-                                fontSize = 16.sp,
+                                text = "පාලන අංශය",
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "${appUser?.stationName.orEmpty().ifBlank { "පොලිස් ස්ථානය" }} • ${appUser?.oicStationCode ?: ""}",
                                 fontSize = 11.sp,
-                                color = Color(0xFFFCD34D)
+                                color = Color(0xFFFCD34D),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -662,7 +745,7 @@ fun AdminBranchDashboardScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.AssignmentInd, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("රාජකාරි පැවරීම", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("රාජකාරි පැවරීම", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 )
@@ -673,7 +756,7 @@ fun AdminBranchDashboardScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ඉදිරි දින රාජකාරි", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("ඉදිරි දින රාජකාරි", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 )
@@ -684,7 +767,7 @@ fun AdminBranchDashboardScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Restaurant, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("මෙස් ආහාර වාර්තාව", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("මෙස් ආහාර වාර්තාව", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 )
@@ -696,65 +779,92 @@ fun AdminBranchDashboardScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ස්ථානීය සබඳතා (${stationContacts.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("ස්ථානීය සබඳතා (${stationContacts.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                    }
+                )
+                Tab(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
+                    modifier = Modifier.testTag("admin_station_vehicles_tab"),
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("වාහන (${stationVehicles.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
                 )
             }
 
-            // Tab Content
-            when (selectedTab) {
-                0 -> {
-                    AssignDutyTabContent(
-                        approvedOfficers = approvedOfficers,
-                        stationAssignments = stationAssignments,
-                        activeReserveHolder = activeReserveHolder,
-                        onAssignDuty = { officer, date, existingAssign ->
-                            assigningDate = date
-                            editingAssignment = existingAssign
-                            assigningOfficer = officer
-                        },
-                        onDeleteAssignment = { id -> viewModel.deleteDutyAssignment(id) },
-                        onCall = { dialPhone(it) }
-                    )
-                }
+            // Tab Content with smooth fade animation
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "admin_tab_anim"
+            ) { tab ->
+                when (tab) {
+                    0 -> {
+                        AssignDutyTabContent(
+                            approvedOfficers = approvedOfficers,
+                            stationAssignments = stationAssignments,
+                            activeReserveHolder = activeReserveHolder,
+                            onAssignDuty = { officer, date, existingAssign ->
+                                assigningDate = date
+                                editingAssignment = existingAssign
+                                assigningOfficer = officer
+                            },
+                            onDeleteAssignment = { id -> viewModel.deleteDutyAssignment(id) },
+                            onCall = { dialPhone(it) }
+                        )
+                    }
 
-                1 -> {
-                    UpcomingScheduleTabContent(
-                        approvedOfficers = approvedOfficers,
-                        stationAssignments = stationAssignments,
-                        onEditAssignment = { assign ->
-                            val targetOfficer = approvedOfficers.firstOrNull { it.uid == assign.officerId }
-                                ?: AppUser(
-                                    uid = assign.officerId,
-                                    displayName = assign.officerName,
-                                    rank = assign.officerRank,
-                                    badgeNumber = assign.officerBadge,
-                                    phoneNumber = assign.officerPhone
-                                )
-                            assigningDate = assign.dateKey
-                            editingAssignment = assign
-                            assigningOfficer = targetOfficer
-                        },
-                        onDeleteAssignment = { id -> viewModel.deleteDutyAssignment(id) }
-                    )
-                }
+                    1 -> {
+                        UpcomingScheduleTabContent(
+                            approvedOfficers = approvedOfficers,
+                            stationAssignments = stationAssignments,
+                            onEditAssignment = { assign ->
+                                val targetOfficer = approvedOfficers.firstOrNull { it.uid == assign.officerId }
+                                    ?: AppUser(
+                                        uid = assign.officerId,
+                                        displayName = assign.officerName,
+                                        rank = assign.officerRank,
+                                        badgeNumber = assign.officerBadge,
+                                        phoneNumber = assign.officerPhone
+                                    )
+                                assigningDate = assign.dateKey
+                                editingAssignment = assign
+                                assigningOfficer = targetOfficer
+                            },
+                            onDeleteAssignment = { id -> viewModel.deleteDutyAssignment(id) }
+                        )
+                    }
 
-                2 -> {
-                    StationMessTabContent(
-                        stationMessRecords = stationMessRecords,
-                        approvedOfficers = approvedOfficers,
-                        selectedMonth = selectedMessMonth,
-                        onSelectMonth = { selectedMessMonth = it },
-                        onShareReport = { shareMealReportText(it) }
-                    )
-                }
+                    2 -> {
+                        StationMessTabContent(
+                            stationMessRecords = stationMessRecords,
+                            approvedOfficers = approvedOfficers,
+                            selectedMonth = selectedMessMonth,
+                            onSelectMonth = { selectedMessMonth = it },
+                            onShareReport = { shareMealReportText(it) }
+                        )
+                    }
 
-                3 -> {
-                    StationContactsSection(
-                        viewModel = viewModel,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    3 -> {
+                        StationContactsSection(
+                            viewModel = viewModel,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    4 -> {
+                        StationVehiclesTabContent(
+                            stationVehicles = stationVehicles,
+                            onAddVehicle = { viewModel.addStationVehicle(it) },
+                            onRemoveVehicle = { viewModel.removeStationVehicle(it) }
+                        )
+                    }
                 }
             }
         }
@@ -1172,7 +1282,11 @@ private fun AssignDutyTabContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (DutySlotRules.isReserveDuty(assign.dutyNature)) BadgeGold else DutyActiveGreen
@@ -1182,11 +1296,19 @@ private fun AssignDutyTabContent(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (DutySlotRules.isReserveDuty(assign.dutyNature)) PoliceNavyDark else Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(assign.shift, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = assign.shift,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.align(Alignment.CenterVertically)
+                                )
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
@@ -1375,7 +1497,11 @@ private fun UpcomingScheduleTabContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     val isReserve = DutySlotRules.isReserveDuty(item.dutyNature)
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
@@ -1386,11 +1512,19 @@ private fun UpcomingScheduleTabContent(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isReserve) PoliceNavyDark else Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(item.shift, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = item.shift,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.align(Alignment.CenterVertically)
+                                    )
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -1669,10 +1803,13 @@ private fun StationMessTabContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("උදෑසන: ${s.breakfastCount}", fontSize = 11.sp, color = PoliceThemeColors.goldText, fontWeight = FontWeight.Medium)
-                            Text("දිවා: ${s.lunchCount}", fontSize = 11.sp, color = PoliceThemeColors.greenText, fontWeight = FontWeight.Medium)
-                            Text("රාත්‍රී: ${s.dinnerCount}", fontSize = 11.sp, color = PoliceThemeColors.navyText, fontWeight = FontWeight.Medium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("උදෑසන: ${s.breakfastCount}", fontSize = 11.sp, color = PoliceThemeColors.goldText, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                            Text("දිවා: ${s.lunchCount}", fontSize = 11.sp, color = PoliceThemeColors.greenText, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                            Text("රාත්‍රී: ${s.dinnerCount}", fontSize = 11.sp, color = PoliceThemeColors.navyText, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -2066,3 +2203,258 @@ private fun AdminMetricCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StationVehiclesTabContent(
+    stationVehicles: List<String>,
+    onAddVehicle: (String) -> Unit,
+    onRemoveVehicle: (String) -> Unit
+) {
+    var vehicleInput by remember { mutableStateOf("") }
+    var vehicleToDelete by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(DutyActiveGreen.copy(alpha = 0.14f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DirectionsCar,
+                                    contentDescription = null,
+                                    tint = PoliceThemeColors.greenText,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "ස්ථානයේ වාහන කළමනාකරණය",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Station Fleet Vehicles",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Badge(containerColor = PoliceNavyPrimary) {
+                            Text(stationVehicles.size.toString(), color = Color.White)
+                        }
+                    }
+
+                    Text(
+                        text = "මෙහි එකතු කරන වාහන නිලධාරීන් රාජකාරි වාර්තා කිරීමේදී හා ධාවන සටහන් (Running Chart) සැකසීමේදී තෝරාගත හැක. පවතින ධාවන සටහන් විස්තර වෙනස් නොවේ.",
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = vehicleInput,
+                            onValueChange = { vehicleInput = it.uppercase() },
+                            label = { Text("වාහන අංකය (e.g. WP-CAB-1234)", fontSize = 12.sp) },
+                            leadingIcon = {
+                                Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_station_vehicle_input")
+                        )
+
+                        Button(
+                            onClick = {
+                                val clean = vehicleInput.trim().uppercase()
+                                if (clean.isNotBlank()) {
+                                    onAddVehicle(clean)
+                                    vehicleInput = ""
+                                }
+                            },
+                            enabled = vehicleInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DutyActiveGreen,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag("admin_add_station_vehicle_btn")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("එකතු", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (stationVehicles.isEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DirectionsCar,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "තවම ස්ථානීය වාහන එකතු කර නොමැත",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        } else {
+            items(stationVehicles, key = { it }) { veh ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(PoliceNavyPrimary.copy(alpha = 0.1f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DirectionsCar,
+                                    contentDescription = null,
+                                    tint = PoliceThemeColors.navyText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = veh,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "රාජකාරි හා ධාවන සටහන් සඳහා සක්‍රීයයි",
+                                    fontSize = 11.sp,
+                                    color = PoliceThemeColors.greenText
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { vehicleToDelete = veh },
+                            modifier = Modifier.testTag("remove_station_vehicle_$veh")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Remove $veh",
+                                tint = PoliceThemeColors.errorText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    vehicleToDelete?.let { veh ->
+        AlertDialog(
+            onDismissRequest = { vehicleToDelete = null },
+            title = { Text("වාහනය ඉවත් කරන්නද?") },
+            text = {
+                Text("'$veh' ස්ථානයේ වාහන ලැයිස්තුවෙන් ඉවත් කරන්නද? (පැරණි ධාවන සටහන් වලට බලපෑමක් නොවේ.)")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveVehicle(veh)
+                        vehicleToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("ඉවත් කරන්න")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vehicleToDelete = null }) {
+                    Text("අවලංගු කරන්න")
+                }
+            }
+        )
+    }
+}
+

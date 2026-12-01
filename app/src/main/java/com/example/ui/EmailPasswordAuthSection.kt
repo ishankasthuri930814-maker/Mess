@@ -118,6 +118,8 @@ fun authenticateWithEmailPassword(
                 e.localizedMessage ?: "පිවිසීම අසාර්ථක විය."
             }
             onAuthError(msg)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("Auth", "Email/Password auth exception", e)
             onAuthError(e.localizedMessage ?: "පිවිසීම අසාර්ථක විය.")

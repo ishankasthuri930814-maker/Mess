@@ -160,15 +160,18 @@ fun LatestInAppNoticeBanner(
             }
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = if (isUrgent) "හදිසි දැනුම්දීම" else "පොලිස් දැනුම්දීම",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (isUrgent) MaterialTheme.colorScheme.error else PoliceThemeColors.navyText
+                        color = if (isUrgent) MaterialTheme.colorScheme.error else PoliceThemeColors.navyText,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     if (unreadCount > 0) {
                         Surface(
@@ -180,6 +183,8 @@ fun LatestInAppNoticeBanner(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
@@ -188,7 +193,9 @@ fun LatestInAppNoticeBanner(
                         Text(
                             text = DateTimeUtils.formatTime(timeMs),
                             fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

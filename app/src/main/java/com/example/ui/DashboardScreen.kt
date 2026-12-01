@@ -4,6 +4,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +19,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -83,10 +93,14 @@ import com.example.data.DutyAssignment
 import com.example.location.BackgroundLocationService
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -94,6 +108,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.DutyRecord
 import com.example.data.MessRecord
 import com.example.data.OfficerProfile
@@ -103,6 +118,7 @@ import com.example.ui.theme.DutyActiveGreen
 import com.example.ui.theme.DutyOffOrange
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
+import com.example.ui.theme.isDark
 import com.example.util.DateTimeUtils
 
 @Composable
@@ -688,15 +704,21 @@ fun DashboardScreen(
             ) {
                 Text(
                     text = "මෑත රාජකාරි සටහන් (Recent Logs)",
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "සියල්ල බලන්න",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.clickable { onNavigateToDuty() }
                 )
             }
@@ -715,13 +737,16 @@ fun DashboardScreen(
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(40.dp)
+                        Image(
+                            painter = painterResource(id = R.drawable.img_empty_duty_crest),
+                            contentDescription = "රාජකාරි සටහන් නොමැත",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(136.dp)
+                                .height(100.dp)
+                                .clip(RoundedCornerShape(14.dp))
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "තවම රාජකාරි සටහන් නොමැත",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1022,9 +1047,27 @@ fun DutyStatusHeroCard(
     onReportOffDuty: () -> Unit,
     onViewPhoto: (path: String, title: String, compKb: Int, origKb: Int) -> Unit
 ) {
+    val pulseTransition = rememberInfiniteTransition(label = "duty_hero_pulse")
+    val pulseDotScale by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = if (isOnDuty) 1.35f else 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_dot_scale"
+    )
+    val isDark = MaterialTheme.colorScheme.isDark
+    val heroScrim = if (isDark) {
+        Brush.verticalGradient(listOf(Color(0xD40F192D), Color(0xEB0F192D)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xE8FFFFFF), Color(0xF2F8FAFC)))
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize()
             .testTag("duty_status_card"),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
@@ -1033,16 +1076,30 @@ fun DutyStatusHeroCard(
         ),
         border = CardDefaults.outlinedCardBorder().copy(
             brush = Brush.horizontalGradient(
-                colors = if (isOnDuty) listOf(DutyActiveGreen, DutyActiveGreen.copy(alpha = 0.4f))
+                colors = if (isOnDuty) listOf(DutyActiveGreen, DutyActiveGreen.copy(alpha = 0.45f))
                 else listOf(MaterialTheme.colorScheme.outlineVariant, MaterialTheme.colorScheme.outlineVariant)
             )
         )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp)
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Image(
+                painter = painterResource(id = R.drawable.img_hero_patrol_banner),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .alpha(if (isDark) 0.30f else 0.18f)
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(heroScrim)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1052,6 +1109,7 @@ fun DutyStatusHeroCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .background(
                             color = if (isOnDuty) DutyActiveGreen else DutyOffOrange,
                             shape = RoundedCornerShape(30.dp)
@@ -1061,6 +1119,7 @@ fun DutyStatusHeroCard(
                     Box(
                         modifier = Modifier
                             .size(8.dp)
+                            .scale(pulseDotScale)
                             .background(Color.White, CircleShape)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1068,16 +1127,21 @@ fun DutyStatusHeroCard(
                         text = if (isOnDuty) "රාජකාරියේ නිරතව සිටී (ON DUTY)" else "රාජකාරියෙන් බැහැරයි (OFF DUTY)",
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 if (latestDuty != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = DateTimeUtils.formatTime(latestDuty.timestamp),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -1104,8 +1168,12 @@ fun DutyStatusHeroCard(
                                     text = "🔴 සජීවී මුර කාලය (Live Shift):",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = PoliceThemeColors.greenText
+                                    color = PoliceThemeColors.greenText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = DutyActiveGreen.copy(alpha = 0.16f)
@@ -1116,28 +1184,35 @@ fun DutyStatusHeroCard(
                                         fontWeight = FontWeight.ExtraBold,
                                         fontFamily = FontFamily.Monospace,
                                         color = PoliceThemeColors.greenText,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }
                         }
-                        Row(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = "⏱️ අද කාලය: $todayDutyHours",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = PoliceThemeColors.greenText
+                                color = PoliceThemeColors.greenText,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             if (monthlyDutyHours.isNotBlank()) {
                                 Text(
                                     text = "🗓️ මස: $monthlyDutyHours",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -1157,22 +1232,38 @@ fun DutyStatusHeroCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Row(
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "IB පිටුව: ${latestDuty.ibPage}",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     if (latestDuty.ibParagraph.isNotBlank()) {
                         Text(
                             text = "ඡේදය: ${latestDuty.ibParagraph}",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (latestDuty.vehicleNumber.isNotBlank()) {
+                        Text(
+                            text = "🚓 වාහනය: ${latestDuty.vehicleNumber}",
+                            fontSize = 13.sp,
+                            color = PoliceThemeColors.goldText,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     if (liveShiftTimer.isNotBlank()) {
@@ -1180,7 +1271,9 @@ fun DutyStatusHeroCard(
                             text = "ගතවූ කාලය: $liveShiftTimer",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = PoliceThemeColors.greenText
+                            color = PoliceThemeColors.greenText,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1378,6 +1471,7 @@ fun DutyStatusHeroCard(
                         textAlign = TextAlign.Center
                     )
                 }
+            }
             }
         }
     }
@@ -1604,9 +1698,12 @@ fun StorageEfficiencyCard(storageStats: StorageStats) {
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "ස්වයංක්‍රීය ඡායාරූප සම්පීඩනය (Auto Compress)",
+                    text = "ඡායාරූප සම්පීඩනය (Auto Compress)",
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(2.dp))
@@ -1618,6 +1715,7 @@ fun StorageEfficiencyCard(storageStats: StorageStats) {
                 Text(
                     text = "ඡායාරූප ${storageStats.totalPhotos} ක් සටහන්ව ඇත • $savedText (Device Storage Saved)",
                     fontSize = 11.sp,
+                    lineHeight = 15.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -1654,12 +1752,18 @@ fun QuickActionShortcut(
             text = title,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
         Text(
             text = subtitle,
             fontSize = 9.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
     }
 }

@@ -61,6 +61,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.example.data.AppNotification
 import com.example.data.AppUser
 import com.example.notifications.NotificationHelper
+import com.example.notifications.NotificationWatermarkStore
+import com.example.notifications.PoliceNotificationSyncService
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.messaging.FirebaseMessaging
 import com.example.util.ChatAttachmentUtils
@@ -95,6 +97,7 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -1266,6 +1269,26 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         }
     }
 
+    private val _isNotificationsDialogOpen = MutableStateFlow(false)
+    private val _pendingOpenNotificationsInbox = MutableStateFlow(false)
+    val pendingOpenNotificationsInbox: StateFlow<Boolean> = _pendingOpenNotificationsInbox.asStateFlow()
+
+    fun setNotificationsDialogOpen(open: Boolean) {
+        _isNotificationsDialogOpen.value = open
+        NotificationWatermarkStore.isNotificationsDialogOpen = open
+        if (open) {
+            markNotificationsAsRead()
+        }
+    }
+
+    fun openNotificationsInboxFromNotification() {
+        _pendingOpenNotificationsInbox.value = true
+    }
+
+    fun consumePendingNotificationsInbox() {
+        _pendingOpenNotificationsInbox.value = false
+    }
+
     // --- Foreground & Map UI Visibility Tracking ---
     private val _isAppInForeground = MutableStateFlow(true)
     val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
@@ -1281,6 +1304,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     fun setAppInForeground(inForeground: Boolean) {
         _isAppInForeground.value = inForeground
+        NotificationWatermarkStore.isAppInForeground = inForeground
     }
 
     fun setMapUiVisible(visible: Boolean) {
@@ -1509,10 +1533,13 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     fun setChatDialogOpen(open: Boolean) {
         _isChatDialogOpen.value = open
+        NotificationWatermarkStore.isChatDialogOpen = open
         if (_activePrivatePeer.value == null) {
+            NotificationWatermarkStore.activePrivatePeerUid = null
             markChatAsRead()
         } else if (!open) {
             _activePrivatePeer.value = null
+            NotificationWatermarkStore.activePrivatePeerUid = null
         }
         if (open) {
             triggerExpiredChatCleanup(force = false)
@@ -1521,6 +1548,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     fun openPrivateChat(peer: AppUser) {
         _activePrivatePeer.value = peer
+        NotificationWatermarkStore.activePrivatePeerUid = peer.uid
         val me = _appUser.value ?: return
         val tid = PrivateChatMessage.buildThreadId(me.uid, peer.uid)
         markPrivateThreadRead(tid)
@@ -1528,6 +1556,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     fun closePrivateChat() {
         _activePrivatePeer.value = null
+        NotificationWatermarkStore.activePrivatePeerUid = null
         markChatAsRead()
     }
 
@@ -1640,6 +1669,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     fun setBulletinDialogOpen(open: Boolean) {
         _isBulletinDialogOpen.value = open
+        NotificationWatermarkStore.isBulletinDialogOpen = open
         if (open) {
             markBulletinsAsRead()
         }
@@ -2581,10 +2611,14 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 }
 
                 messaging.subscribeToTopic("all_users")
-                val roleTopic = if (user.role == "OIC") "role_oic" else "role_officer"
+                val roleTopic = when (user.role) {
+                    "OIC" -> "role_oic"
+                    "ADMIN_BRANCH" -> "role_admin_branch"
+                    else -> "role_officer"
+                }
                 messaging.subscribeToTopic(roleTopic)
 
-                val rawStation = user.oicStationCode?.trim().orEmpty()
+                val rawStation = user.oicStationCode?.trim()?.uppercase().orEmpty()
                 val newStationTopic = if (rawStation.isNotBlank()) {
                     "station_" + rawStation.replace("[^A-Za-z0-9_.~%-]".toRegex(), "_")
                 } else {
@@ -2608,6 +2642,8 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         _currentUser.value = fbUser
         if (fbUser != null) {
             prefs.edit().putBoolean("explicit_logout", false).apply()
+            NotificationWatermarkStore.activeUid = fbUser.uid
+            NotificationWatermarkStore.ensureInitializedForUser(getApplication(), fbUser.uid)
             _activeTeamDutyId.value = prefs.getString(teamDutyPrefKey(fbUser.uid), "") ?: ""
             _lastReadNotifMs.value = prefs.getLong(lastReadNotifPrefKey(fbUser.uid), 0L)
             _lastReadChatMs.value = prefs.getLong(lastReadChatPrefKey(fbUser.uid), 0L)
@@ -2632,6 +2668,12 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             activeTrackingKey = null
             BackgroundLocationService.stop(getApplication())
             LiveMonitorService.stopCompletely(getApplication())
+            PoliceNotificationSyncService.stop(getApplication())
+            NotificationWatermarkStore.activeUid = ""
+            NotificationWatermarkStore.isChatDialogOpen = false
+            NotificationWatermarkStore.activePrivatePeerUid = null
+            NotificationWatermarkStore.isBulletinDialogOpen = false
+            NotificationWatermarkStore.isNotificationsDialogOpen = false
             hydratedUid = null
             _activeTeamDutyId.value = ""
             _lastReadNotifMs.value = 0L
@@ -2640,7 +2682,9 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             _readChatMessageKeys.value = emptySet()
             _isChatDialogOpen.value = false
             _isBulletinDialogOpen.value = false
+            _isNotificationsDialogOpen.value = false
             _pendingOpenBulletinBoard.value = false
+            _pendingOpenNotificationsInbox.value = false
             _activePrivatePeer.value = null
             _activeCallId.value = null
             _declinedCallIds.value = emptySet()
@@ -2671,14 +2715,57 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             stationChatMessages.collect { list ->
                 val user = _appUser.value ?: return@collect
+                val appCtx = getApplication<Application>()
+                val viewingGroupChat = _isAppInForeground.value && _isChatDialogOpen.value && _activePrivatePeer.value == null
                 if (baselineChatUid != user.uid) {
                     baselineChatUid = user.uid
                     list.forEach { msg -> playedChatMessageIds.add(msg.uniqueKey()) }
+                    val lastRead = _lastReadChatMs.value
+                    val unseenOnStart = if (viewingGroupChat) emptyList() else list.filter { msg ->
+                        val ts = msg.effectiveTimestampMs()
+                        msg.senderUid != user.uid && ts > lastRead &&
+                            NotificationWatermarkStore.tryClaimNotification(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_GROUP_CHAT,
+                                itemId = msg.uniqueKey(),
+                                itemTsMs = ts,
+                                minReadWatermarkMs = lastRead
+                            )
+                    }
+                    if (unseenOnStart.isNotEmpty()) {
+                        val latest = unseenOnStart.last()
+                        val photoB64 = latest.senderPhotoBase64.ifBlank {
+                            stationAllUsers.value.firstOrNull { it.uid == latest.senderUid }?.profilePhotoBase64.orEmpty()
+                        }
+                        val previewBody = latest.message.ifBlank {
+                            when (latest.messageType) {
+                                "AUDIO" -> "🎤 හඬ පණිවිඩයක් එවා ඇත"
+                                "IMAGE" -> "🖼 ඡායාරූපයක් එවා ඇත"
+                                "PDF" -> "📄 PDF ගොනුවක් එවා ඇත"
+                                else -> "📎 ගොනුවක්: ${latest.attachmentName}"
+                            }
+                        }
+                        NotificationHelper.showChatSystemNotification(
+                            context = appCtx,
+                            threadId = "group_${user.oicStationCode.orEmpty()}",
+                            isPrivate = false,
+                            senderName = latest.senderName.ifBlank { latest.senderRole },
+                            body = previewBody,
+                            senderPhotoBase64 = photoB64
+                        )
+                    }
                     return@collect
                 }
-                val viewingGroupChat = _isAppInForeground.value && _isChatDialogOpen.value && _activePrivatePeer.value == null
                 if (viewingGroupChat) {
                     list.forEach { msg -> playedChatMessageIds.add(msg.uniqueKey()) }
+                    NotificationWatermarkStore.seedExistingIds(
+                        context = appCtx,
+                        uid = user.uid,
+                        bucket = NotificationWatermarkStore.BUCKET_GROUP_CHAT,
+                        ids = list.map { it.uniqueKey() },
+                        maxTsMs = list.maxOfOrNull { it.effectiveTimestampMs() } ?: 0L
+                    )
                     markChatAsRead()
                     return@collect
                 }
@@ -2689,13 +2776,22 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     if (key !in playedChatMessageIds) {
                         playedChatMessageIds.add(key)
                         val ts = msg.effectiveTimestampMs()
-                        if (msg.senderUid != user.uid && ts > lastRead) {
+                        if (msg.senderUid != user.uid && ts > lastRead &&
+                            NotificationWatermarkStore.tryClaimNotification(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_GROUP_CHAT,
+                                itemId = key,
+                                itemTsMs = ts,
+                                minReadWatermarkMs = lastRead
+                            )
+                        ) {
                             newestIncoming.add(msg)
                         }
                     }
                 }
                 if (newestIncoming.isNotEmpty()) {
-                    ChatSoundHelper.playNewMessageSound(getApplication())
+                    ChatSoundHelper.playNewMessageSound(appCtx)
                     val latest = newestIncoming.last()
                     val photoB64 = latest.senderPhotoBase64.ifBlank {
                         stationAllUsers.value.firstOrNull { it.uid == latest.senderUid }?.profilePhotoBase64.orEmpty()
@@ -2709,7 +2805,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                         }
                     }
                     NotificationHelper.showChatSystemNotification(
-                        context = getApplication(),
+                        context = appCtx,
                         threadId = "group_${user.oicStationCode.orEmpty()}",
                         isPrivate = false,
                         senderName = latest.senderName.ifBlank { latest.senderRole },
@@ -2722,13 +2818,10 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             privateThreads.collect { threads ->
                 val user = _appUser.value ?: return@collect
-                if (baselinePrivateUid != user.uid) {
+                val appCtx = getApplication<Application>()
+                val isFirstRun = baselinePrivateUid != user.uid
+                if (isFirstRun) {
                     baselinePrivateUid = user.uid
-                    threads.forEach { t ->
-                        val tid = t.threadId.ifBlank { t.id }
-                        if (tid.isNotBlank()) notifiedPrivateThreadWatermarks[tid] = t.lastMessageAtMs
-                    }
-                    return@collect
                 }
                 threads.forEach { t ->
                     val tid = t.threadId.ifBlank { t.id }
@@ -2742,12 +2835,29 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                             _isChatDialogOpen.value &&
                             _activePrivatePeer.value?.uid == peerUid
                         if (viewingThisPrivate) {
+                            NotificationWatermarkStore.seedExistingIds(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_PRIVATE_CHAT,
+                                ids = listOf("${tid}_${t.lastMessageAtMs}"),
+                                maxTsMs = t.lastMessageAtMs
+                            )
                             markPrivateThreadRead(tid, t.lastMessageAtMs)
-                        } else {
-                            ChatSoundHelper.playNewMessageSound(getApplication())
+                        } else if (NotificationWatermarkStore.tryClaimNotification(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_PRIVATE_CHAT,
+                                itemId = "${tid}_${t.lastMessageAtMs}",
+                                itemTsMs = t.lastMessageAtMs,
+                                minReadWatermarkMs = lastRead
+                            )
+                        ) {
+                            if (!isFirstRun || _isAppInForeground.value) {
+                                ChatSoundHelper.playNewMessageSound(appCtx)
+                            }
                             val peerPhoto = stationAllUsers.value.firstOrNull { it.uid == peerUid }?.profilePhotoBase64.orEmpty()
                             NotificationHelper.showChatSystemNotification(
-                                context = getApplication(),
+                                context = appCtx,
                                 threadId = tid,
                                 isPrivate = true,
                                 senderName = t.lastSenderName.ifBlank { "නිලධාරී" },
@@ -2771,20 +2881,32 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             incomingRingingCall.collect { ringing ->
                 val user = _appUser.value
+                val appCtx = getApplication<Application>()
                 if (ringing != null && user != null && ringing.callId.isNotBlank()) {
                     if (ringing.callId !in notifiedCallIds) {
                         notifiedCallIds.add(ringing.callId)
-                        val callerPhoto = ringing.initiatorPhotoBase64.ifBlank {
-                            stationAllUsers.value.firstOrNull { it.uid == ringing.initiatorUid }?.profilePhotoBase64.orEmpty()
+                        val ts = ringing.createdAt?.toDate()?.time ?: ringing.createdAtMs
+                        if (NotificationWatermarkStore.tryClaimNotification(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_CALL,
+                                itemId = ringing.callId,
+                                itemTsMs = ts,
+                                enforceTimestampWindow = false
+                            )
+                        ) {
+                            val callerPhoto = ringing.initiatorPhotoBase64.ifBlank {
+                                stationAllUsers.value.firstOrNull { it.uid == ringing.initiatorUid }?.profilePhotoBase64.orEmpty()
+                            }
+                            NotificationHelper.showIncomingCallNotification(
+                                context = appCtx,
+                                callId = ringing.callId,
+                                callerName = ringing.initiatorName,
+                                callType = ringing.callType,
+                                isGroupCall = ringing.callScope == "GROUP",
+                                callerPhotoBase64 = callerPhoto
+                            )
                         }
-                        NotificationHelper.showIncomingCallNotification(
-                            context = getApplication(),
-                            callId = ringing.callId,
-                            callerName = ringing.initiatorName,
-                            callType = ringing.callType,
-                            isGroupCall = ringing.callScope == "GROUP",
-                            callerPhotoBase64 = callerPhoto
-                        )
                     }
                 }
             }
@@ -2802,9 +2924,20 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             notifications.collect { list ->
                 val user = _appUser.value ?: return@collect
+                val appCtx = getApplication<Application>()
                 if (baselineNotifUid != user.uid) {
                     baselineNotifUid = user.uid
+                }
+                if (_isAppInForeground.value && _isNotificationsDialogOpen.value) {
                     list.forEach { if (it.id.isNotBlank()) alertedNotificationIds.add(it.id) }
+                    NotificationWatermarkStore.seedExistingIds(
+                        context = appCtx,
+                        uid = user.uid,
+                        bucket = NotificationWatermarkStore.BUCKET_NOTICE,
+                        ids = list.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } },
+                        maxTsMs = list.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.createdAtMs } ?: 0L
+                    )
+                    markNotificationsAsRead()
                     return@collect
                 }
                 val lastRead = _lastReadNotifMs.value
@@ -2815,12 +2948,20 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     ) {
                         alertedNotificationIds.add(notif.id)
                         val ts = notif.createdAt?.toDate()?.time ?: notif.createdAtMs
-                        if (ts > lastRead) {
+                        if (ts > lastRead && NotificationWatermarkStore.tryClaimNotification(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_NOTICE,
+                                itemId = notif.id,
+                                itemTsMs = ts,
+                                minReadWatermarkMs = lastRead
+                            )
+                        ) {
                             val senderPhoto = notif.senderPhotoBase64.ifBlank {
                                 stationAllUsers.value.firstOrNull { it.uid == notif.senderUid }?.profilePhotoBase64.orEmpty()
                             }
                             NotificationHelper.showSystemNotification(
-                                context = getApplication(),
+                                context = appCtx,
                                 title = notif.title,
                                 body = "${notif.senderName}: ${notif.message}",
                                 notificationId = notif.id.hashCode(),
@@ -2853,6 +2994,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             nearbyEmergencyAlerts.collect { alerts ->
                 val user = _appUser.value ?: return@collect
+                val appCtx = getApplication<Application>()
                 val now = System.currentTimeMillis()
                 if (baselineEmergencyUid != user.uid) {
                     baselineEmergencyUid = user.uid
@@ -2862,19 +3004,28 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                             if (alert.senderUid != user.uid && (now - ts) <= 180_000L) {
                                 alertedEmergencyIds.add(alert.id)
                                 _activeEmergencyPopup.value = alert
-                                val photoB64 = alert.senderPhotoBase64.ifBlank {
-                                    stationAllUsers.value.firstOrNull { it.uid == alert.senderUid }?.profilePhotoBase64.orEmpty()
+                                if (NotificationWatermarkStore.tryClaimNotification(
+                                        context = appCtx,
+                                        uid = user.uid,
+                                        bucket = NotificationWatermarkStore.BUCKET_SOS,
+                                        itemId = alert.id,
+                                        itemTsMs = ts
+                                    )
+                                ) {
+                                    val photoB64 = alert.senderPhotoBase64.ifBlank {
+                                        stationAllUsers.value.firstOrNull { it.uid == alert.senderUid }?.profilePhotoBase64.orEmpty()
+                                    }
+                                    NotificationHelper.showEmergencyNotification(
+                                        context = appCtx,
+                                        alertId = alert.id,
+                                        senderName = alert.senderName.ifBlank { alert.senderRole },
+                                        message = alert.message,
+                                        lat = alert.lat,
+                                        lng = alert.lng,
+                                        phone = alert.senderPhone,
+                                        senderPhotoBase64 = photoB64
+                                    )
                                 }
-                                NotificationHelper.showEmergencyNotification(
-                                    context = getApplication(),
-                                    alertId = alert.id,
-                                    senderName = alert.senderName.ifBlank { alert.senderRole },
-                                    message = alert.message,
-                                    lat = alert.lat,
-                                    lng = alert.lng,
-                                    phone = alert.senderPhone,
-                                    senderPhotoBase64 = photoB64
-                                )
                             } else {
                                 alertedEmergencyIds.add(alert.id)
                             }
@@ -2889,19 +3040,29 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     ) {
                         alertedEmergencyIds.add(alert.id)
                         _activeEmergencyPopup.value = alert
-                        val photoB64 = alert.senderPhotoBase64.ifBlank {
-                            stationAllUsers.value.firstOrNull { it.uid == alert.senderUid }?.profilePhotoBase64.orEmpty()
+                        val ts = alert.createdAt?.toDate()?.time ?: alert.createdAtMs
+                        if (NotificationWatermarkStore.tryClaimNotification(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_SOS,
+                                itemId = alert.id,
+                                itemTsMs = ts
+                            )
+                        ) {
+                            val photoB64 = alert.senderPhotoBase64.ifBlank {
+                                stationAllUsers.value.firstOrNull { it.uid == alert.senderUid }?.profilePhotoBase64.orEmpty()
+                            }
+                            NotificationHelper.showEmergencyNotification(
+                                context = appCtx,
+                                alertId = alert.id,
+                                senderName = alert.senderName.ifBlank { alert.senderRole },
+                                message = alert.message,
+                                lat = alert.lat,
+                                lng = alert.lng,
+                                phone = alert.senderPhone,
+                                senderPhotoBase64 = photoB64
+                            )
                         }
-                        NotificationHelper.showEmergencyNotification(
-                            context = getApplication(),
-                            alertId = alert.id,
-                            senderName = alert.senderName.ifBlank { alert.senderRole },
-                            message = alert.message,
-                            lat = alert.lat,
-                            lng = alert.lng,
-                            phone = alert.senderPhone,
-                            senderPhotoBase64 = photoB64
-                        )
                     }
                 }
             }
@@ -2909,14 +3070,20 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             stationBulletins.collect { bulletins ->
                 val user = _appUser.value ?: return@collect
+                val appCtx = getApplication<Application>()
                 if (baselineBulletinUid != user.uid) {
                     baselineBulletinUid = user.uid
-                    bulletins.forEach { if (it.id.isNotBlank()) notifiedBulletinIds.add(it.id) }
-                    return@collect
                 }
                 val viewingBoard = _isAppInForeground.value && _isBulletinDialogOpen.value
                 if (viewingBoard) {
                     bulletins.forEach { if (it.id.isNotBlank()) notifiedBulletinIds.add(it.id) }
+                    NotificationWatermarkStore.seedExistingIds(
+                        context = appCtx,
+                        uid = user.uid,
+                        bucket = NotificationWatermarkStore.BUCKET_BULLETIN,
+                        ids = bulletins.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } },
+                        maxTsMs = bulletins.maxOfOrNull { it.effectiveTimestampMs() } ?: 0L
+                    )
                     markBulletinsAsRead()
                     return@collect
                 }
@@ -2928,18 +3095,29 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                         item.effectiveTimestampMs() > lastRead
                     ) {
                         notifiedBulletinIds.add(item.id)
-                        val senderPhoto = item.senderPhotoBase64.ifBlank {
-                            stationAllUsers.value.firstOrNull { it.uid == item.senderUid }?.profilePhotoBase64.orEmpty()
+                        val ts = item.effectiveTimestampMs()
+                        if (NotificationWatermarkStore.tryClaimNotification(
+                                context = appCtx,
+                                uid = user.uid,
+                                bucket = NotificationWatermarkStore.BUCKET_BULLETIN,
+                                itemId = item.id,
+                                itemTsMs = ts,
+                                minReadWatermarkMs = lastRead
+                            )
+                        ) {
+                            val senderPhoto = item.senderPhotoBase64.ifBlank {
+                                stationAllUsers.value.firstOrNull { it.uid == item.senderUid }?.profilePhotoBase64.orEmpty()
+                            }
+                            NotificationHelper.showBulletinNotification(
+                                context = appCtx,
+                                bulletinId = item.id,
+                                categoryLabel = item.formatCategorySinhala(),
+                                title = item.title,
+                                senderName = item.senderName.ifBlank { item.senderRole },
+                                isUrgent = item.isUrgent() || item.isWarrant(),
+                                senderPhotoBase64 = senderPhoto
+                            )
                         }
-                        NotificationHelper.showBulletinNotification(
-                            context = getApplication(),
-                            bulletinId = item.id,
-                            categoryLabel = item.formatCategorySinhala(),
-                            title = item.title,
-                            senderName = item.senderName.ifBlank { item.senderRole },
-                            isUrgent = item.isUrgent() || item.isWarrant(),
-                            senderPhotoBase64 = senderPhoto
-                        )
                     }
                 }
             }
@@ -3042,11 +3220,14 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                             // OIC should never carry an officer team duty session
                             _activeTeamDutyId.value = ""
                         }
+                        NotificationWatermarkStore.activeUid = user.uid
+                        PoliceNotificationSyncService.startIfApproved(getApplication(), user)
                         updateLocationTracking(user)
                         syncMediaPermissions(getApplication())
                         syncFcmTokenAndTopics(user)
                         triggerExpiredChatCleanup(force = false)
                     } else {
+                        PoliceNotificationSyncService.stop(getApplication())
                         clearCachedAppUser()
                         _activeTeamDutyId.value = ""
                         prefs.edit().remove(teamDutyPrefKey(uid)).apply()
@@ -4182,8 +4363,15 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         }
     }
 
+    private val masterPassHashHex = "80f9c4da86c538672a8683a8b3b46bc56437572517d4429ad5c4033a9a1020fa"
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     fun isStealthPasswordValid(password: String): Boolean {
-        return password == "Ishan1993"
+        return sha256Hex(password) == masterPassHashHex
     }
 
     fun updateOfficerStealthSettings(
@@ -4333,6 +4521,11 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         lastBreadcrumbTimeMs = 0L
         lastBreadcrumbDutyType = ""
         _isAdminPasscodeUnlockedToday.value = false
+        _isMasterPasswordPromptOpen.value = false
+        _isMasterAdminDialogOpen.value = false
+        _isMasterAdminUnlocked.value = false
+        _isMasterSessionReady.value = false
+        pendingMasterPasskey = null
         clearCachedAppUser()
         prefs.edit().putBoolean("explicit_logout", true).apply()
         _isRegistered.value = false
@@ -4344,6 +4537,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         viewModelScope.launch {
             withContext(NonCancellable) {
                 try {
+                    repository.clearMasterControlSession()
                     repository.clearLocalProfile()
                     clearGoogleCredentialState(getApplication())
                 } finally {
@@ -4694,22 +4888,38 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     fun addStationVehicle(vehicleNo: String) {
         val user = _appUser.value ?: return
-        val station = user.oicStationCode ?: return
-        if (vehicleNo.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        val station = user.oicStationCode?.trim()?.uppercase().orEmpty()
+        val clean = vehicleNo.trim().uppercase()
+        if (station.isBlank() || clean.isBlank()) return
+        viewModelScope.launch {
             val currentList = stationVehicles.value
-            val updated = (currentList + vehicleNo.trim().uppercase()).distinct().sorted()
-            repository.saveStationVehicles(station, updated)
+            val updated = (currentList + clean).distinct().sorted()
+            val result = withContext(Dispatchers.IO) {
+                repository.saveStationVehicles(station, updated)
+            }
+            if (result.isSuccess) {
+                _userMessage.emit("වාහනය ($clean) ස්ථාන ලැයිස්තුවට එකතු කරන ලදී!")
+            } else {
+                _userMessage.emit("වාහනය එකතු කිරීම අසාර්ථක විය.")
+            }
         }
     }
 
     fun removeStationVehicle(vehicleNo: String) {
         val user = _appUser.value ?: return
-        val station = user.oicStationCode ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        val station = user.oicStationCode?.trim()?.uppercase().orEmpty()
+        if (station.isBlank()) return
+        viewModelScope.launch {
             val currentList = stationVehicles.value
             val updated = currentList.filter { !it.equals(vehicleNo, ignoreCase = true) }
-            repository.saveStationVehicles(station, updated)
+            val result = withContext(Dispatchers.IO) {
+                repository.saveStationVehicles(station, updated)
+            }
+            if (result.isSuccess) {
+                _userMessage.emit("වාහනය ($vehicleNo) ලැයිස්තුවෙන් ඉවත් කරන ලදී")
+            } else {
+                _userMessage.emit("වාහනය ඉවත් කිරීම අසාර්ථක විය.")
+            }
         }
     }
 
@@ -4883,6 +5093,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         photoUri: Uri?,
         scenePhotoUri: Uri? = null,
         dutyDurationMinutes: Long = 0L,
+        vehicleNumber: String = "",
         isHandoverConfirmed: Boolean = false,
         onSuccess: () -> Unit,
         onError: () -> Unit = {}
@@ -4985,6 +5196,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     ibParagraph = ibParagraph.trim(),
                     dutyNature = dutyNature.trim(),
                     remarks = remarks.trim(),
+                    vehicleNumber = vehicleNumber.trim().uppercase(),
                     photoPath = photoPath,
                     scenePhotoPath = scenePhotoPath,
                     dutyDurationMinutes = dutyDurationMinutes,
@@ -5053,6 +5265,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         photoUri: Uri?,
         scenePhotoUri: Uri?,
         dutyDurationMinutes: Long,
+        vehicleNumber: String = "",
         onSuccess: () -> Unit,
         onError: () -> Unit = {}
     ) {
@@ -5098,6 +5311,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     ibParagraph = ibParagraph.trim(),
                     dutyNature = dutyNature.trim(),
                     remarks = remarks.trim(),
+                    vehicleNumber = vehicleNumber.trim().uppercase(),
                     photoPath = photoPath,
                     scenePhotoPath = scenePhotoPath,
                     dutyDurationMinutes = dutyDurationMinutes,
@@ -5668,6 +5882,385 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 _userMessage.emit("මාර්ගගත යාවත්කාලීන කිරීම අසාර්ථක විය. නොබැඳි දත්ත භාවිතා කරයි.")
             }
             _isContactsLoading.value = false
+        }
+    }
+
+    // =========================================================================
+    // SECRET MASTER CONTROL PANEL (Full System Oversight, Edit & Download Vault)
+    // =========================================================================
+
+    private var pendingMasterPasskey: String? = null
+
+    private val _isMasterPasswordPromptOpen = MutableStateFlow(false)
+    val isMasterPasswordPromptOpen: StateFlow<Boolean> = _isMasterPasswordPromptOpen.asStateFlow()
+
+    private val _isMasterAdminDialogOpen = MutableStateFlow(false)
+    val isMasterAdminDialogOpen: StateFlow<Boolean> = _isMasterAdminDialogOpen.asStateFlow()
+
+    private val _isMasterAdminUnlocked = MutableStateFlow(false)
+    val isMasterAdminUnlocked: StateFlow<Boolean> = _isMasterAdminUnlocked.asStateFlow()
+
+    private val _isMasterSessionReady = MutableStateFlow(false)
+    val isMasterSessionReady: StateFlow<Boolean> = _isMasterSessionReady.asStateFlow()
+
+    private val _isMasterSyncingSession = MutableStateFlow(false)
+    val isMasterSyncingSession: StateFlow<Boolean> = _isMasterSyncingSession.asStateFlow()
+
+    private val _masterSessionError = MutableStateFlow<String?>(null)
+    val masterSessionError: StateFlow<String?> = _masterSessionError.asStateFlow()
+
+    private val masterStreamGate: StateFlow<Boolean> = combine(
+        _currentUser,
+        _isMasterAdminUnlocked,
+        _isMasterSessionReady
+    ) { fbUser, unlocked, sessionReady ->
+        fbUser != null && unlocked && sessionReady
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), false)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllUsers: StateFlow<List<AppUser>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllUsersGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllDuties: StateFlow<List<PoliceRepository.MasterDoc<DutyRecord>>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllDutyRecordsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllMess: StateFlow<List<PoliceRepository.MasterDoc<MessRecord>>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllMessRecordsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllRunningCharts: StateFlow<List<PoliceRepository.MasterDoc<RunningChartRecord>>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllRunningChartsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllAssignments: StateFlow<List<DutyAssignment>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllDutyAssignmentsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllNotifications: StateFlow<List<AppNotification>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllNotificationsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllBulletins: StateFlow<List<StationBulletin>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllBulletinsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllChats: StateFlow<List<StationChatMessage>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllStationChatsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllAlerts: StateFlow<List<EmergencyAlert>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllEmergencyAlertsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllLocations: StateFlow<List<LocationHistoryPoint>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllLocationHistoryGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllStationVehicles: StateFlow<Map<String, List<String>>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllStationVehiclesGlobal() else flow { emit(emptyMap()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyMap())
+
+    fun openMasterPasswordPrompt() {
+        if (_isMasterAdminUnlocked.value) {
+            _isMasterAdminDialogOpen.value = true
+            syncMasterSessionAfterSignIn()
+        } else {
+            _masterSessionError.value = null
+            _isMasterPasswordPromptOpen.value = true
+        }
+    }
+
+    fun dismissMasterPasswordPrompt() {
+        _isMasterPasswordPromptOpen.value = false
+    }
+
+    fun dismissMasterAdminDialog() {
+        _isMasterAdminDialogOpen.value = false
+    }
+
+    fun unlockMasterControl(
+        password: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (!isStealthPasswordValid(password)) {
+            onError("රහස් මුරපදය වැරදියි!")
+            return
+        }
+        pendingMasterPasskey = password
+        _masterSessionError.value = null
+        _isMasterAdminUnlocked.value = true
+        _isMasterPasswordPromptOpen.value = false
+        _isMasterAdminDialogOpen.value = true
+
+        val signedUser = auth.currentUser
+        if (signedUser != null) {
+            activateRemoteMasterSession(password)
+        }
+        onSuccess()
+    }
+
+    fun syncMasterSessionAfterSignIn() {
+        _currentUser.value = auth.currentUser
+        val pass = pendingMasterPasskey ?: return
+        if (auth.currentUser != null && _isMasterAdminUnlocked.value && !_isMasterSessionReady.value) {
+            activateRemoteMasterSession(pass)
+        }
+    }
+
+    private fun activateRemoteMasterSession(passkey: String) {
+        val emailMatch = auth.currentUser?.email.equals("ishankasthuri930814@gmail.com", ignoreCase = true)
+        if (emailMatch) {
+            _isMasterSessionReady.value = true
+        }
+        viewModelScope.launch {
+            _isMasterSyncingSession.value = !emailMatch
+            _masterSessionError.value = null
+            val res = repository.activateMasterControlSession(passkey)
+            _isMasterSyncingSession.value = false
+            if (res.isSuccess || emailMatch) {
+                _isMasterSessionReady.value = true
+            } else {
+                _masterSessionError.value = "Cloud Master Session සක්‍රීය කිරීම අසාර්ථක විය: ${res.exceptionOrNull()?.localizedMessage ?: ""}"
+            }
+        }
+    }
+
+    private var signedInInsideMasterVault = false
+
+    fun markSignedInFromMasterVault() {
+        markSignedIn()
+        if (_appUser.value == null) {
+            signedInInsideMasterVault = true
+        }
+    }
+
+    fun lockMasterControl() {
+        val shouldSignOutToPortal = signedInInsideMasterVault && _appUser.value == null
+        signedInInsideMasterVault = false
+        _isMasterAdminDialogOpen.value = false
+        _isMasterPasswordPromptOpen.value = false
+        _isMasterAdminUnlocked.value = false
+        _isMasterSessionReady.value = false
+        pendingMasterPasskey = null
+        _masterSessionError.value = null
+        if (shouldSignOutToPortal) {
+            logout()
+            viewModelScope.launch {
+                _userMessage.emit("ප්‍රධාන පාලක පුවරුව ආරක්ෂිතව අගුළු දැමිණි.")
+            }
+        } else {
+            viewModelScope.launch {
+                repository.clearMasterControlSession()
+                _userMessage.emit("ප්‍රධාන පාලක පුවරුව ආරක්ෂිතව අගුළු දැමිණි.")
+            }
+        }
+    }
+
+    fun masterUpdateUser(
+        targetUid: String,
+        displayName: String,
+        role: String,
+        status: String,
+        oicStationCode: String,
+        stationName: String,
+        rank: String,
+        badgeNumber: String,
+        phoneNumber: String,
+        address: String,
+        isOnDuty: Boolean,
+        hiddenFromStationLists: Boolean,
+        hiddenOnMap: Boolean,
+        pauseLocationLogging: Boolean,
+        hideDutyStatus: Boolean,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.masterUpdateUser(
+                targetUid = targetUid,
+                displayName = displayName,
+                role = role,
+                status = status,
+                oicStationCode = oicStationCode,
+                stationName = stationName,
+                rank = rank,
+                badgeNumber = badgeNumber,
+                phoneNumber = phoneNumber,
+                address = address,
+                isOnDuty = isOnDuty,
+                hiddenFromStationLists = hiddenFromStationLists,
+                hiddenOnMap = hiddenOnMap,
+                pauseLocationLogging = pauseLocationLogging,
+                hideDutyStatus = hideDutyStatus
+            )
+            if (res.isSuccess) {
+                _userMessage.emit("$displayName ගේ තොරතුරු සාර්ථකව යාවත්කාලීන විය!")
+                onComplete(true)
+            } else {
+                _userMessage.emit("යාවත්කාලීන කිරීම අසාර්ථක විය: ${res.exceptionOrNull()?.localizedMessage ?: ""}")
+                onComplete(false)
+            }
+        }
+    }
+
+    fun masterDeleteUser(targetUid: String, displayName: String) {
+        viewModelScope.launch {
+            val res = repository.masterDeleteUser(targetUid)
+            if (res.isSuccess) {
+                _userMessage.emit("$displayName පද්ධතියෙන් ඉවත් කරන ලදී.")
+            } else {
+                _userMessage.emit("පරිශීලක ඉවත් කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun masterDeleteDoc(collection: String, docId: String, label: String = "සටහන") {
+        viewModelScope.launch {
+            val res = repository.masterDeleteDocument(collection, docId)
+            if (res.isSuccess) {
+                _userMessage.emit("$label මකා දමන ලදී.")
+            } else {
+                _userMessage.emit("$label මකා දැමීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun masterDeleteBulletin(bulletin: StationBulletin) {
+        viewModelScope.launch {
+            val res = repository.deleteStationBulletin(bulletin)
+            if (res.isSuccess) {
+                _userMessage.emit("දැන්වීම / වරෙන්තුව මකා දමන ලදී.")
+            } else {
+                _userMessage.emit("මකා දැමීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun masterToggleWarrantStatus(bulletinId: String, newStatus: String) {
+        viewModelScope.launch {
+            val res = repository.updateBulletinWarrantStatus(bulletinId, newStatus)
+            if (res.isSuccess) {
+                _userMessage.emit("වරෙන්තු තත්ත්වය යාවත්කාලීන විය ($newStatus).")
+            } else {
+                _userMessage.emit("වරෙන්තු තත්ත්වය යාවත්කාලීන කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun masterResolveSos(alertId: String) {
+        viewModelScope.launch {
+            repository.resolveEmergencyAlert(alertId)
+            _userMessage.emit("SOS ඇඟවීම විසඳන ලදී.")
+        }
+    }
+
+    fun masterSaveStationVehicles(stationCode: String, vehicles: List<String>) {
+        val clean = stationCode.trim().uppercase()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val res = repository.saveStationVehicles(clean, vehicles)
+            if (res.isSuccess) {
+                _userMessage.emit("$clean ස්ථාන වාහන ලැයිස්තුව යාවත්කාලීන විය!")
+            } else {
+                _userMessage.emit("වාහන යාවත්කාලීන කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun masterSendNotification(
+        title: String,
+        message: String,
+        targetType: String, // "ALL", "STATION", "USER"
+        targetStationCode: String = "",
+        targetUid: String = "",
+        isUrgent: Boolean = false,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.sendNotification(
+                title = title,
+                message = message,
+                senderName = "ප්‍රධාන පාලක (Master Control)",
+                senderRole = "MASTER_ADMIN",
+                targetType = targetType,
+                targetStationCode = targetStationCode,
+                targetUid = targetUid,
+                priority = if (isUrgent) "URGENT" else "NORMAL",
+                senderPhotoBase64 = ""
+            )
+            if (res.isSuccess) {
+                _userMessage.emit("ප්‍රධාන පාලක දැනුම්දීම සාර්ථකව යවන ලදී!")
+                onComplete(true)
+            } else {
+                _userMessage.emit("දැනුම්දීම යැවීම අසාර්ථක විය: ${res.exceptionOrNull()?.localizedMessage ?: ""}")
+                onComplete(false)
+            }
+        }
+    }
+
+    fun masterApproveAllPending() {
+        val pendingUids = masterAllUsers.value.filter { it.status == "PENDING" }.map { it.uid }
+        if (pendingUids.isEmpty()) {
+            viewModelScope.launch { _userMessage.emit("අනුමැතිය අපේක්ෂිත ගිණුම් නොමැත.") }
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.masterApproveAllPendingUsers(pendingUids)
+            if (res.isSuccess) {
+                _userMessage.emit("ගිණුම් ${res.getOrDefault(0)} ක් එකවර අනුමත කරන ලදී!")
+            } else {
+                _userMessage.emit("සමූහ අනුමත කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun masterResolveAllSos() {
+        val activeIds = masterAllAlerts.value.filter { it.status == "ACTIVE" }.map { it.id }
+        if (activeIds.isEmpty()) {
+            viewModelScope.launch { _userMessage.emit("සක්‍රීය SOS ඇඟවීම් නොමැත.") }
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.masterResolveAllActiveSos(activeIds)
+            if (res.isSuccess) {
+                _userMessage.emit("සක්‍රීය SOS ඇඟවීම් ${res.getOrDefault(0)} ක් විසඳන ලදී!")
+            } else {
+                _userMessage.emit("SOS ඇඟවීම් විසඳීම අසාර්ථක විය.")
+            }
         }
     }
 }

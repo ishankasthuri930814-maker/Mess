@@ -497,6 +497,7 @@ class PoliceRepository(
                 "dutyNature" to record.dutyNature,
                 "remarks" to record.remarks,
                 "dutyDurationMinutes" to record.dutyDurationMinutes,
+                "vehicleNumber" to record.vehicleNumber,
                 "createdAt" to FieldValue.serverTimestamp()
             )
             record.photoPath?.let { payload["photoPath"] = it }
@@ -1344,7 +1345,7 @@ class PoliceRepository(
                 "senderUid" to uid,
                 "senderName" to senderName.trim().take(100),
                 "senderPhotoBase64" to senderPhotoBase64.take(150_000),
-                "senderRole" to if (senderRole in listOf("OIC", "OFFICER", "ADMIN_BRANCH")) senderRole else "OFFICER",
+                "senderRole" to if (senderRole in listOf("OIC", "OFFICER", "ADMIN_BRANCH", "MASTER_ADMIN")) senderRole else "OFFICER",
                 "targetType" to targetType,
                 "targetStationCode" to targetStationCode.trim().uppercase(),
                 "targetUid" to targetUid.trim(),
@@ -3006,6 +3007,336 @@ class PoliceRepository(
             Result.success(Unit)
         } catch (e: Exception) {
             Log.w("PoliceRepository", "Failed to save station vehicles", e)
+            Result.failure(e)
+        }
+    }
+
+    // --- Master Control Panel (Secret Admin Vault) ---
+
+    data class MasterDoc<T>(
+        val docId: String,
+        val data: T
+    )
+
+    suspend fun activateMasterControlSession(passkey: String): Result<Unit> {
+        val uid = requireUserId()
+        if (uid.isBlank()) {
+            return Result.failure(IllegalStateException("Google ගිණුම සම්බන්ධ කර නොමැත (Not signed in)."))
+        }
+        return try {
+            val payload = mapOf(
+                "uid" to uid,
+                "passkey" to passkey,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            withTimeout(12_000L) {
+                db.collection("master_control_sessions").document(uid).set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed activating master control session", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearMasterControlSession() {
+        val uid = requireUserId()
+        if (uid.isBlank()) return
+        try {
+            db.collection("master_control_sessions").document(uid).delete().await()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun observeAllUsersGlobal(): Flow<List<AppUser>> = db.collection("users")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.documents.mapNotNull { doc ->
+                doc.toObject(AppUser::class.java)?.let { user ->
+                    val explicitOnDuty = doc.getBoolean("isOnDuty") ?: user.isOnDuty
+                    val hiddenLists = doc.getBoolean("hiddenFromStationLists") ?: user.hiddenFromStationLists
+                    val hiddenMap = doc.getBoolean("hiddenOnMap") ?: user.hiddenOnMap
+                    val pauseLog = doc.getBoolean("pauseLocationLogging") ?: user.pauseLocationLogging
+                    val hideDuty = doc.getBoolean("hideDutyStatus") ?: user.hideDutyStatus
+                    val hasCam = doc.getBoolean("hasCameraPermission") ?: user.hasCameraPermission
+                    val hasMic = doc.getBoolean("hasMicPermission") ?: user.hasMicPermission
+                    val photoB64 = doc.getString("profilePhotoBase64") ?: user.profilePhotoBase64
+                    user.copy(
+                        uid = if (user.uid.isBlank()) doc.id else user.uid,
+                        isOnDuty = explicitOnDuty,
+                        hiddenFromStationLists = hiddenLists,
+                        hiddenOnMap = hiddenMap,
+                        pauseLocationLogging = pauseLog,
+                        hideDutyStatus = hideDuty,
+                        hasCameraPermission = hasCam,
+                        hasMicPermission = hasMic,
+                        profilePhotoBase64 = photoB64
+                    )
+                }
+            }.sortedWith(compareBy({ it.oicStationCode ?: "" }, { it.role }, { it.displayName }))
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global users", e)
+            emit(emptyList())
+        }
+
+    fun observeAllDutyRecordsGlobal(): Flow<List<MasterDoc<DutyRecord>>> = db.collection("duty_records")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.documents.mapNotNull { doc ->
+                doc.toObject(DutyRecord::class.java)?.let { MasterDoc(doc.id, it) }
+            }.sortedByDescending { it.data.timestamp }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global duty records", e)
+            emit(emptyList())
+        }
+
+    fun observeAllMessRecordsGlobal(): Flow<List<MasterDoc<MessRecord>>> = db.collection("mess_records")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.documents.mapNotNull { doc ->
+                doc.toObject(MessRecord::class.java)?.let { m ->
+                    val explicitTaken = doc.getBoolean("isTaken") ?: m.isTaken
+                    MasterDoc(doc.id, m.copy(isTaken = explicitTaken))
+                }
+            }.sortedByDescending { it.data.timestamp }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global mess records", e)
+            emit(emptyList())
+        }
+
+    fun observeAllRunningChartsGlobal(): Flow<List<MasterDoc<RunningChartRecord>>> = db.collection("running_chart_records")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.documents.mapNotNull { doc ->
+                doc.toObject(RunningChartRecord::class.java)?.let { MasterDoc(doc.id, it) }
+            }.sortedByDescending { it.data.timestamp }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global running charts", e)
+            emit(emptyList())
+        }
+
+    fun observeAllDutyAssignmentsGlobal(): Flow<List<DutyAssignment>> = db.collection("duty_assignments")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.toObjects(DutyAssignment::class.java).sortedByDescending { it.dateKey }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global duty assignments", e)
+            emit(emptyList())
+        }
+
+    fun observeAllNotificationsGlobal(): Flow<List<AppNotification>> = db.collection("notifications")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.toObjects(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: it.createdAtMs }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global notifications", e)
+            emit(emptyList())
+        }
+
+    fun observeAllBulletinsGlobal(): Flow<List<StationBulletin>> = db.collection("station_bulletins")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.toObjects(StationBulletin::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.effectiveTimestampMs() }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global bulletins", e)
+            emit(emptyList())
+        }
+
+    fun observeAllStationChatsGlobal(): Flow<List<StationChatMessage>> = db.collection("station_chats")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.toObjects(StationChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.effectiveTimestampMs() }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global station chats", e)
+            emit(emptyList())
+        }
+
+    fun observeAllEmergencyAlertsGlobal(): Flow<List<EmergencyAlert>> = db.collection("emergency_alerts")
+        .snapshots()
+        .map { snapshot ->
+            snapshot.toObjects(EmergencyAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: it.createdAtMs }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global emergency alerts", e)
+            emit(emptyList())
+        }
+
+    fun observeAllLocationHistoryGlobal(): Flow<List<LocationHistoryPoint>> = db.collection("location_history")
+        .limit(400)
+        .snapshots()
+        .map { snapshot ->
+            snapshot.toObjects(LocationHistoryPoint::class.java)
+                .sortedByDescending { it.timestamp }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global location history", e)
+            emit(emptyList())
+        }
+
+    fun observeAllStationVehiclesGlobal(): Flow<Map<String, List<String>>> = db.collection("station_vehicles")
+        .snapshots()
+        .map { snapshot ->
+            val map = linkedMapOf<String, List<String>>()
+            snapshot.documents.forEach { doc ->
+                val list = (doc.get("stationVehicles") as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim()?.uppercase() }
+                    ?.filter { it.isNotBlank() }
+                    ?.distinct()
+                    ?.sorted()
+                    ?: emptyList()
+                map[doc.id] = list
+            }
+            map.toMap()
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global station vehicles", e)
+            emit(emptyMap())
+        }
+
+    suspend fun masterUpdateUser(
+        targetUid: String,
+        displayName: String,
+        role: String,
+        status: String,
+        oicStationCode: String,
+        stationName: String,
+        rank: String,
+        badgeNumber: String,
+        phoneNumber: String,
+        address: String,
+        isOnDuty: Boolean,
+        hiddenFromStationLists: Boolean,
+        hiddenOnMap: Boolean,
+        pauseLocationLogging: Boolean,
+        hideDutyStatus: Boolean
+    ): Result<Unit> {
+        if (targetUid.isBlank()) return Result.failure(IllegalArgumentException("Invalid UID"))
+        return try {
+            val validRole = if (role in listOf("OFFICER", "OIC", "ADMIN_BRANCH")) role else "OFFICER"
+            val validStatus = if (status in listOf("PENDING", "APPROVED", "REJECTED", "REMOVED")) status else "APPROVED"
+            db.collection("users").document(targetUid).update(
+                mapOf(
+                    "displayName" to displayName.trim(),
+                    "role" to validRole,
+                    "status" to validStatus,
+                    "oicStationCode" to oicStationCode.trim().uppercase(),
+                    "stationName" to stationName.trim(),
+                    "rank" to rank.trim(),
+                    "badgeNumber" to badgeNumber.trim(),
+                    "phoneNumber" to phoneNumber.trim(),
+                    "address" to address.trim(),
+                    "isOnDuty" to isOnDuty,
+                    "hiddenFromStationLists" to hiddenFromStationLists,
+                    "hiddenOnMap" to hiddenOnMap,
+                    "pauseLocationLogging" to pauseLocationLogging,
+                    "hideDutyStatus" to hideDutyStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Master update user failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun masterDeleteUser(targetUid: String): Result<Unit> {
+        if (targetUid.isBlank()) return Result.failure(IllegalArgumentException("Invalid UID"))
+        return try {
+            db.collection("users").document(targetUid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Master delete user failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun masterDeleteDocument(collection: String, docId: String): Result<Unit> {
+        if (collection.isBlank() || docId.isBlank()) return Result.failure(IllegalArgumentException("Invalid target"))
+        return try {
+            db.collection(collection).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Master delete document $collection/$docId failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun masterApproveAllPendingUsers(pendingUids: List<String>): Result<Int> {
+        if (pendingUids.isEmpty()) return Result.success(0)
+        return try {
+            var count = 0
+            pendingUids.chunked(350).forEach { slice ->
+                val batch = db.batch()
+                slice.forEach { uid ->
+                    batch.update(
+                        db.collection("users").document(uid),
+                        mapOf("status" to "APPROVED", "updatedAt" to FieldValue.serverTimestamp())
+                    )
+                    count++
+                }
+                batch.commit().await()
+            }
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Master approve all pending failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun masterResolveAllActiveSos(alertIds: List<String>): Result<Int> {
+        if (alertIds.isEmpty()) return Result.success(0)
+        return try {
+            var count = 0
+            alertIds.chunked(350).forEach { slice ->
+                val batch = db.batch()
+                slice.forEach { id ->
+                    batch.update(
+                        db.collection("emergency_alerts").document(id),
+                        mapOf("status" to "RESOLVED")
+                    )
+                    count++
+                }
+                batch.commit().await()
+            }
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Master resolve all SOS failed", e)
             Result.failure(e)
         }
     }

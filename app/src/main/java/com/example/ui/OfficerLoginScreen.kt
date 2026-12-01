@@ -3,6 +3,8 @@ package com.example.ui
 import android.app.Activity
 import android.util.Log
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,13 +51,16 @@ fun OfficerLoginScreen(
     isDarkTheme: Boolean = false,
     onToggleDarkMode: () -> Unit = {},
     onBack: () -> Unit,
-    onLoginSuccess: () -> Unit
+    onLoginSuccess: () -> Unit,
+    onSecretMasterTap: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var secretTapCount by remember { mutableIntStateOf(0) }
+    var lastSecretTapMs by remember { mutableLongStateOf(0L) }
 
     Scaffold(
         topBar = {
@@ -106,10 +111,23 @@ fun OfficerLoginScreen(
                     modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    val emblemInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(72.dp)
-                            .background(PoliceThemeColors.navyText.copy(alpha = 0.14f), CircleShape),
+                            .background(PoliceThemeColors.navyText.copy(alpha = 0.14f), CircleShape)
+                            .clickable(
+                                interactionSource = emblemInteraction,
+                                indication = null
+                            ) {
+                                val now = System.currentTimeMillis()
+                                secretTapCount = if (now - lastSecretTapMs <= 4000L) secretTapCount + 1 else 1
+                                lastSecretTapMs = now
+                                if (secretTapCount >= 7) {
+                                    secretTapCount = 0
+                                    onSecretMasterTap()
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(

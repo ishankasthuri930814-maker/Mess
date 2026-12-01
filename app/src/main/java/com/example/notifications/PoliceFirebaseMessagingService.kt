@@ -53,6 +53,30 @@ class PoliceFirebaseMessagingService : FirebaseMessagingService() {
         val isPrivate = data["isPrivate"]?.toBooleanStrictOrNull() ?: (data["chatType"]?.equals("PRIVATE", ignoreCase = true) == true)
         val isUrgent = data["priority"]?.equals("URGENT", ignoreCase = true) == true || data["urgent"] == "true"
 
+        val uid = Firebase.auth.currentUser?.uid
+            ?: getSharedPreferences("police_prefs", Context.MODE_PRIVATE).getString("cached_uid", "")
+            ?: ""
+        val dedupId = data["docId"] ?: data["messageId"] ?: data["notificationId"] ?: data["bulletinId"] ?: message.messageId ?: ""
+        val tsMs = data["createdAtMs"]?.toLongOrNull() ?: System.currentTimeMillis()
+        if (uid.isNotBlank() && dedupId.isNotBlank()) {
+            val bucket = when (type) {
+                "CHAT", "MESSAGE" -> if (isPrivate) NotificationWatermarkStore.BUCKET_PRIVATE_CHAT else NotificationWatermarkStore.BUCKET_GROUP_CHAT
+                "CALL" -> NotificationWatermarkStore.BUCKET_CALL
+                "EMERGENCY", "SOS" -> NotificationWatermarkStore.BUCKET_SOS
+                "BULLETIN" -> NotificationWatermarkStore.BUCKET_BULLETIN
+                else -> NotificationWatermarkStore.BUCKET_NOTICE
+            }
+            val claimed = NotificationWatermarkStore.tryClaimNotification(
+                context = applicationContext,
+                uid = uid,
+                bucket = bucket,
+                itemId = dedupId,
+                itemTsMs = tsMs,
+                enforceTimestampWindow = false
+            )
+            if (!claimed) return
+        }
+
         when (type) {
             "CHAT", "MESSAGE" -> {
                 NotificationHelper.showChatSystemNotification(
@@ -61,6 +85,17 @@ class PoliceFirebaseMessagingService : FirebaseMessagingService() {
                     isPrivate = isPrivate,
                     senderName = senderName,
                     body = body.ifBlank { "නව පණිවිඩයක් ලැබී ඇත" },
+                    senderPhotoBase64 = senderPhoto
+                )
+            }
+            "BULLETIN" -> {
+                NotificationHelper.showBulletinNotification(
+                    context = applicationContext,
+                    bulletinId = dedupId.ifBlank { System.currentTimeMillis().toString() },
+                    categoryLabel = data["categoryLabel"] ?: "පොලිස් දැන්වීම",
+                    title = title,
+                    senderName = senderName,
+                    isUrgent = isUrgent,
                     senderPhotoBase64 = senderPhoto
                 )
             }
@@ -110,7 +145,7 @@ class PoliceFirebaseMessagingService : FirebaseMessagingService() {
                     context = applicationContext,
                     title = title,
                     body = body,
-                    notificationId = (message.messageId?.hashCode() ?: System.currentTimeMillis().toInt()),
+                    notificationId = (dedupId.ifBlank { title }.hashCode()),
                     isUrgent = isUrgent,
                     senderPhotoBase64 = senderPhoto
                 )

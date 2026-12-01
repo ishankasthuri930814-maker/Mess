@@ -31,6 +31,15 @@ service cloud.firestore {
       return isSignedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN_BRANCH';
     }
 
+    function isMasterAdmin() {
+      return isSignedIn() && (
+        (('email' in request.auth.token) && request.auth.token.email == 'ishankasthuri930814@gmail.com') ||
+        (exists(/databases/$(database)/documents/master_control_sessions/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/master_control_sessions/$(request.auth.uid)).data.updatedAt is timestamp &&
+         get(/databases/$(database)/documents/master_control_sessions/$(request.auth.uid)).data.updatedAt + duration.value(12, 'h') > request.time)
+      );
+    }
+
     function isValidUser(data) {
       return data.uid is string &&
              data.displayName is string &&
@@ -85,7 +94,9 @@ service cloud.firestore {
                         incoming().diff(existing()).affectedKeys().hasOnly(['oicStationCode', 'status', 'isOnDuty', 'updatedAt']) &&
                         incoming().status == 'REMOVED' &&
                         incoming().isOnDuty == false &&
-                        incoming().oicStationCode == "");
+                        incoming().oicStationCode == "") ||
+                       (isMasterAdmin() && isValidUser(incoming()));
+      allow delete: if isMasterAdmin();
     }
 
     function isValidDutyRecord(data) {
@@ -101,19 +112,20 @@ service cloud.firestore {
              (!('photoPath' in data) || data.photoPath is string) &&
              (!('scenePhotoPath' in data) || data.scenePhotoPath is string) &&
              (!('dutyDurationMinutes' in data) || data.dutyDurationMinutes is number) &&
+             (!('vehicleNumber' in data) || data.vehicleNumber is string) &&
              (!('createdAt' in data) || data.createdAt is timestamp);
     }
 
     match /duty_records/{recordId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && 
-                       incoming().officerId == request.auth.uid &&
+                       (incoming().officerId == request.auth.uid || isMasterAdmin()) &&
                        isValidDutyRecord(incoming());
       allow update: if isSignedIn() && 
-                       existing().officerId == request.auth.uid &&
-                       incoming().officerId == existing().officerId &&
+                       ((existing().officerId == request.auth.uid &&
+                         incoming().officerId == existing().officerId) || isMasterAdmin()) &&
                        isValidDutyRecord(incoming());
-      allow delete: if isSignedIn() && existing().officerId == request.auth.uid;
+      allow delete: if isSignedIn() && (existing().officerId == request.auth.uid || isMasterAdmin());
     }
 
     function isValidMessRecord(data) {
@@ -133,13 +145,13 @@ service cloud.firestore {
     match /mess_records/{recordId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && 
-                       incoming().officerId == request.auth.uid &&
+                       (incoming().officerId == request.auth.uid || isMasterAdmin()) &&
                        isValidMessRecord(incoming());
       allow update: if isSignedIn() && 
-                       existing().officerId == request.auth.uid &&
-                       incoming().officerId == existing().officerId &&
+                       ((existing().officerId == request.auth.uid &&
+                         incoming().officerId == existing().officerId) || isMasterAdmin()) &&
                        isValidMessRecord(incoming());
-      allow delete: if isSignedIn() && existing().officerId == request.auth.uid;
+      allow delete: if isSignedIn() && (existing().officerId == request.auth.uid || isMasterAdmin());
     }
 
     function isValidRunningChartRecord(data) {
@@ -163,13 +175,13 @@ service cloud.firestore {
     match /running_chart_records/{recordId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn() &&
-                       incoming().officerId == request.auth.uid &&
+                       (incoming().officerId == request.auth.uid || isMasterAdmin()) &&
                        isValidRunningChartRecord(incoming());
       allow update: if isSignedIn() &&
-                       existing().officerId == request.auth.uid &&
-                       incoming().officerId == existing().officerId &&
+                       ((existing().officerId == request.auth.uid &&
+                         incoming().officerId == existing().officerId) || isMasterAdmin()) &&
                        isValidRunningChartRecord(incoming());
-      allow delete: if isSignedIn() && existing().officerId == request.auth.uid;
+      allow delete: if isSignedIn() && (existing().officerId == request.auth.uid || isMasterAdmin());
     }
 
     function isValidTeamDutySession(data) {
@@ -208,18 +220,18 @@ service cloud.firestore {
                        incoming().status == 'ACTIVE' &&
                        isValidTeamDutySession(incoming());
       allow update: if isSignedIn() &&
-                       existing().leaderUid == request.auth.uid &&
-                       incoming().leaderUid == existing().leaderUid &&
+                       ((existing().leaderUid == request.auth.uid &&
+                         incoming().leaderUid == existing().leaderUid) || isMasterAdmin()) &&
                        isValidTeamDutySession(incoming());
-      allow delete: if isSignedIn() && existing().leaderUid == request.auth.uid;
+      allow delete: if isSignedIn() && (existing().leaderUid == request.auth.uid || isMasterAdmin());
 
       match /members/{memberUid} {
         allow read: if isSignedIn();
         allow create, update: if isSignedIn() &&
-                                 request.auth.uid == memberUid &&
+                                 (request.auth.uid == memberUid || isMasterAdmin()) &&
                                  incoming().uid == memberUid &&
                                  isValidTeamDutyMember(incoming());
-        allow delete: if isSignedIn() && request.auth.uid == memberUid;
+        allow delete: if isSignedIn() && (request.auth.uid == memberUid || isMasterAdmin());
       }
     }
 
@@ -229,7 +241,7 @@ service cloud.firestore {
              data.senderUid is string &&
              data.senderName is string && data.senderName.size() <= 100 &&
              (!('senderPhotoBase64' in data) || (data.senderPhotoBase64 is string && data.senderPhotoBase64.size() <= 160000)) &&
-             data.senderRole in ['OIC', 'OFFICER', 'ADMIN_BRANCH'] &&
+             data.senderRole in ['OIC', 'OFFICER', 'ADMIN_BRANCH', 'MASTER_ADMIN'] &&
              data.targetType in ['ALL', 'STATION', 'USER'] &&
              (!('targetStationCode' in data) || data.targetStationCode is string) &&
              (!('targetUid' in data) || data.targetUid is string) &&
@@ -240,6 +252,7 @@ service cloud.firestore {
 
     match /notifications/{notificationId} {
       allow read: if isSignedIn() && (
+        isMasterAdmin() ||
         resource.data.targetType == 'ALL' ||
         resource.data.senderUid == request.auth.uid ||
         resource.data.targetUid == request.auth.uid ||
@@ -249,8 +262,8 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         incoming().senderUid == request.auth.uid &&
         isValidNotification(incoming()) &&
-        (incoming().targetType != 'ALL' || isOIC() || isAdminBranch());
-      allow delete: if isSignedIn() && resource.data.senderUid == request.auth.uid;
+        (incoming().targetType != 'ALL' || isOIC() || isAdminBranch() || isMasterAdmin());
+      allow delete: if isSignedIn() && (resource.data.senderUid == request.auth.uid || isMasterAdmin());
     }
 
     function isValidDutyAssignment(data) {
@@ -298,7 +311,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        incoming().officerId == request.auth.uid &&
                        isValidLocationHistory(incoming());
-      allow update, delete: if isSignedIn() && existing().officerId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (existing().officerId == request.auth.uid || isMasterAdmin());
     }
 
     function isValidEmergencyAlert(data) {
@@ -306,7 +319,7 @@ service cloud.firestore {
              data.senderName is string && data.senderName.size() <= 120 &&
              (!('senderRank' in data) || data.senderRank is string) &&
              (!('senderBadge' in data) || data.senderBadge is string) &&
-             data.senderRole in ['OIC', 'OFFICER', 'ADMIN_BRANCH'] &&
+             data.senderRole in ['OIC', 'OFFICER', 'ADMIN_BRANCH', 'MASTER_ADMIN'] &&
              (!('senderPhone' in data) || data.senderPhone is string) &&
              (!('oicStationCode' in data) || data.oicStationCode is string) &&
              (!('senderPhotoBase64' in data) || (data.senderPhotoBase64 is string && data.senderPhotoBase64.size() <= 160000)) &&
@@ -325,13 +338,15 @@ service cloud.firestore {
                        incoming().senderUid == request.auth.uid &&
                        incoming().status == 'ACTIVE' &&
                        isValidEmergencyAlert(incoming());
-      allow update: if isSignedIn() &&
-                       (existing().senderUid == request.auth.uid || isOIC()) &&
-                       incoming().senderUid == existing().senderUid &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
-                       incoming().status in ['ACTIVE', 'RESOLVED'];
+      allow update: if isSignedIn() && (
+                       isMasterAdmin() ||
+                       ((existing().senderUid == request.auth.uid || isOIC()) &&
+                        incoming().senderUid == existing().senderUid &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+                        incoming().status in ['ACTIVE', 'RESOLVED'])
+                    );
       allow delete: if isSignedIn() &&
-                       (existing().senderUid == request.auth.uid || isOIC());
+                       (existing().senderUid == request.auth.uid || isOIC() || isMasterAdmin());
     }
 
     function isValidStationChatMessage(data) {
@@ -361,11 +376,13 @@ service cloud.firestore {
 
     match /station_chats/{messageId} {
       allow read: if isSignedIn() && (
+                     isMasterAdmin() ||
                      resource.data.senderUid == request.auth.uid ||
                      isSameStationAsUser(resource.data.oicStationCode)
                   );
       allow create: if isSignedIn() && isValidStationChatMessage(incoming());
       allow delete: if isSignedIn() && (
+                       isMasterAdmin() ||
                        resource.data.senderUid == request.auth.uid ||
                        isOIC() ||
                        (isSameStationAsUser(resource.data.oicStationCode) &&
@@ -376,6 +393,7 @@ service cloud.firestore {
 
       match /chunks/{chunkIndex} {
         allow read: if isSignedIn() && (
+                       isMasterAdmin() ||
                        resource.data.senderUid == request.auth.uid ||
                        isSameStationAsUser(resource.data.oicStationCode)
                     );
@@ -392,6 +410,7 @@ service cloud.firestore {
                          incoming().data.size() <= 750000 &&
                          (!('expiresAtMs' in incoming()) || incoming().expiresAtMs is number);
         allow delete: if isSignedIn() && (
+                         isMasterAdmin() ||
                          resource.data.senderUid == request.auth.uid ||
                          isOIC() ||
                          (isSameStationAsUser(resource.data.oicStationCode) &&
@@ -701,35 +720,39 @@ service cloud.firestore {
 
     match /station_bulletins/{bulletinId} {
       allow read: if isSignedIn() && (
+                     isMasterAdmin() ||
                      resource.data.senderUid == request.auth.uid ||
                      isSameStationAsUser(resource.data.oicStationCode)
                   );
       allow create: if isSignedIn() &&
                        incoming().senderUid == request.auth.uid &&
-                       isSameStationAsUser(incoming().oicStationCode) &&
+                       (isSameStationAsUser(incoming().oicStationCode) || isMasterAdmin()) &&
                        isValidStationBulletin(incoming());
       allow update: if isSignedIn() &&
                        incoming().oicStationCode == existing().oicStationCode &&
                        incoming().senderUid == existing().senderUid &&
                        isValidStationBulletin(incoming()) && (
+                         isMasterAdmin() ||
                          existing().senderUid == request.auth.uid ||
                          isOIC() ||
                          (isSameStationAsUser(existing().oicStationCode) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['warrantStatus', 'updatedAtMs']))
                        );
       allow delete: if isSignedIn() && (
+                       isMasterAdmin() ||
                        resource.data.senderUid == request.auth.uid ||
                        isOIC()
                     );
 
       match /chunks/{chunkIndex} {
         allow read: if isSignedIn() && (
+                       isMasterAdmin() ||
                        resource.data.senderUid == request.auth.uid ||
                        isSameStationAsUser(resource.data.oicStationCode)
                     );
         allow create: if isSignedIn() &&
                          incoming().senderUid == request.auth.uid &&
-                         isSameStationAsUser(incoming().oicStationCode) &&
+                         (isSameStationAsUser(incoming().oicStationCode) || isMasterAdmin()) &&
                          incoming().oicStationCode is string &&
                          incoming().oicStationCode.size() >= 1 &&
                          incoming().oicStationCode.size() <= 64 &&
@@ -740,10 +763,40 @@ service cloud.firestore {
                          incoming().data.size() >= 1 &&
                          incoming().data.size() <= 750000;
         allow delete: if isSignedIn() && (
+                         isMasterAdmin() ||
                          resource.data.senderUid == request.auth.uid ||
                          isOIC()
                       );
       }
+    }
+
+    function isValidStationVehicles(data, stationCode) {
+      return data.oicStationCode is string &&
+             data.oicStationCode == stationCode &&
+             data.stationVehicles is list &&
+             data.stationVehicles.size() <= 100 &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /station_vehicles/{stationCode} {
+      allow read: if isSignedIn() && (isSameStationAsUser(stationCode) || isMasterAdmin());
+      allow create, update: if isSignedIn() &&
+                               ((isOIC() || isAdminBranch()) && isSameStationAsUser(stationCode) || isMasterAdmin()) &&
+                               isValidStationVehicles(incoming(), stationCode);
+      allow delete: if isSignedIn() &&
+                       (((isOIC() || isAdminBranch()) && isSameStationAsUser(stationCode)) || isMasterAdmin());
+    }
+
+    match /master_control_sessions/{uid} {
+      allow read: if false;
+      allow create, update: if isOwner(uid) &&
+                               incoming().uid == uid &&
+                               incoming().passkey is string &&
+                               hashing.sha256(incoming().passkey).toHexString().lower() == '80f9c4da86c538672a8683a8b3b46bc56437572517d4429ad5c4033a9a1020fa' &&
+                               incoming().updatedAt is timestamp &&
+                               incoming().updatedAt <= request.time &&
+                               incoming().updatedAt >= request.time - duration.value(5, 'm');
+      allow delete: if isOwner(uid);
     }
   }
 }

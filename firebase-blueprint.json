@@ -48,6 +48,7 @@
             "photoPath": "string",
             "scenePhotoPath": "string",
             "dutyDurationMinutes": "number",
+            "vehicleNumber": "string",
             "createdAt": "timestamp"
           }
         }
@@ -477,6 +478,29 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "station_vehicles": {
+      "documents": {
+        "{stationCode}": {
+          "fields": {
+            "oicStationCode": "string",
+            "stationVehicles": "array",
+            "updatedAt": "timestamp"
+          }
+        }
+      }
+    },
+    "master_control_sessions": {
+      "documents": {
+        "{uid}": {
+          "fields": {
+            "uid": "string",
+            "passkey": "string",
+            "expiresAtMs": "number",
+            "updatedAt": "timestamp"
           }
         }
       }

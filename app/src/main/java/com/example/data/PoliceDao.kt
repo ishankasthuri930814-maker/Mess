@@ -27,7 +27,7 @@ interface PoliceDao {
     @Query("SELECT * FROM duty_records WHERE officerId = :officerId ORDER BY timestamp DESC LIMIT 1")
     fun getLatestDutyRecord(officerId: String): Flow<DutyRecord?>
 
-    @Query("SELECT * FROM duty_records WHERE officerId = :officerId AND (ibPage LIKE '%' || :query || '%' OR ibParagraph LIKE '%' || :query || '%' OR dutyNature LIKE '%' || :query || '%' OR remarks LIKE '%' || :query || '%') ORDER BY timestamp DESC")
+    @Query("SELECT * FROM duty_records WHERE officerId = :officerId AND (ibPage LIKE '%' || :query || '%' OR ibParagraph LIKE '%' || :query || '%' OR dutyNature LIKE '%' || :query || '%' OR remarks LIKE '%' || :query || '%' OR vehicleNumber LIKE '%' || :query || '%') ORDER BY timestamp DESC")
     fun searchDutyRecords(officerId: String, query: String): Flow<List<DutyRecord>>
 
     @Query("SELECT COUNT(*) FROM duty_records WHERE officerId = :officerId")

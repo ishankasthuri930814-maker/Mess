@@ -16,8 +16,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -66,16 +68,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.AppUser
 import com.example.data.DutyRecord
 import com.example.ui.theme.BadgeGold
@@ -94,7 +101,8 @@ import java.util.Calendar
 fun OICDashboardScreen(
     viewModel: PoliceViewModel,
     isDarkTheme: Boolean = false,
-    onToggleDarkMode: () -> Unit = {}
+    onToggleDarkMode: () -> Unit = {},
+    onSecretMasterTap: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
@@ -119,6 +127,7 @@ fun OICDashboardScreen(
     val isOicLivePlayerOpen by viewModel.isOicLivePlayerOpen.collectAsStateWithLifecycle()
     val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
     val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
+    val pendingOpenNotificationsInbox by viewModel.pendingOpenNotificationsInbox.collectAsStateWithLifecycle()
     val realTimeNowMs by viewModel.realTimeTickMs.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val dashboardListState = rememberLazyListState()
@@ -144,6 +153,17 @@ fun OICDashboardScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.updateOwnProfilePhoto(photoUri = uri, context = context)
+        }
+    }
+
+    LaunchedEffect(isNotificationsDialogOpen) {
+        viewModel.setNotificationsDialogOpen(isNotificationsDialogOpen)
+    }
+
+    LaunchedEffect(pendingOpenNotificationsInbox) {
+        if (pendingOpenNotificationsInbox) {
+            isNotificationsDialogOpen = true
+            viewModel.consumePendingNotificationsInbox()
         }
     }
 
@@ -321,12 +341,28 @@ fun OICDashboardScreen(
         topBar = {
             TopAppBar(
                 title = {
+                    var oicShieldTaps by remember { mutableIntStateOf(0) }
+                    var oicLastTapMs by remember { mutableLongStateOf(0L) }
+                    val shieldInteraction = remember { MutableInteractionSource() }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(BadgeGold),
+                                .background(BadgeGold)
+                                .clickable(
+                                    interactionSource = shieldInteraction,
+                                    indication = null
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    oicShieldTaps = if (now - oicLastTapMs <= 4000L) oicShieldTaps + 1 else 1
+                                    oicLastTapMs = now
+                                    if (oicShieldTaps >= 7) {
+                                        oicShieldTaps = 0
+                                        onSecretMasterTap()
+                                    }
+                                }
+                                .testTag("oic_top_secret_shield"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -336,18 +372,22 @@ fun OICDashboardScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = "OIC Dashboard",
-                                fontSize = 17.sp,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = if (appUser?.stationName?.isNotBlank() == true) appUser?.stationName ?: "" else "ස්ථානාධිපති පාලක පුවරුව",
                                 fontSize = 11.sp,
-                                color = BadgeGold
+                                color = BadgeGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -482,17 +522,35 @@ fun OICDashboardScreen(
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1. Prominent OIC Unique Code Banner
+            // 1. Prominent OIC Unique Code Banner with Station Command Backdrop
             item(key = "oic_header_card") {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = PoliceNavyDark),
                     elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_station_command_banner),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .matchParentSize()
+                                .alpha(0.32f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xB8061024), Color(0xEB061024))
+                                    )
+                                )
+                        )
+                        Column(modifier = Modifier.padding(14.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -738,6 +796,7 @@ fun OICDashboardScreen(
                                 textAlign = TextAlign.Center
                             )
                         }
+                    }
                     }
                 }
             }
@@ -1207,14 +1266,13 @@ fun OICDashboardScreen(
                                             if (newStationVehicleInput.isNotBlank()) {
                                                 viewModel.addStationVehicle(newStationVehicleInput)
                                                 newStationVehicleInput = ""
-                                                Toast.makeText(context, "වාහනය එකතු කරන ලදී!", Toast.LENGTH_SHORT).show()
                                             }
                                         },
                                         modifier = Modifier.testTag("add_station_vehicle_btn")
                                     ) {
                                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("එතුම්")
+                                        Text("එකතු", maxLines = 1, softWrap = false)
                                     }
                                 }
 

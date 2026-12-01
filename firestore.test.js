@@ -1232,6 +1232,189 @@ test("Any station member can publish Warrant/Notice PDFs & images to station_bul
   );
 });
 
+test("Station vehicles: Admin Branch & OIC can manage, same-station officer can read only, cross-station denied", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("admin_col").set({
+      uid: "admin_col", displayName: "Admin Branch", email: "admin@police.lk",
+      role: "ADMIN_BRANCH", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("oic_col").set({
+      uid: "oic_col", displayName: "OIC Colombo", email: "oic@police.lk",
+      role: "OIC", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("officer_col").set({
+      uid: "officer_col", displayName: "PC Colombo", email: "pc@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("admin_knd").set({
+      uid: "admin_knd", displayName: "Admin Kandy", email: "adminknd@police.lk",
+      role: "ADMIN_BRANCH", status: "APPROVED", oicStationCode: "OIC-KND-9999"
+    });
+  });
+
+  const adminColDb = testEnv.authenticatedContext("admin_col").firestore();
+  const oicColDb = testEnv.authenticatedContext("oic_col").firestore();
+  const officerColDb = testEnv.authenticatedContext("officer_col").firestore();
+  const adminKndDb = testEnv.authenticatedContext("admin_knd").firestore();
+  const nowTs = new Date(Date.now() - 1000);
+
+  // Same-station officer can get/listen even before doc exists
+  await assertSucceeds(officerColDb.collection("station_vehicles").doc("OIC-COL-1001").get());
+
+  // Regular officer cannot write station_vehicles
+  await assertFails(
+    officerColDb.collection("station_vehicles").doc("OIC-COL-1001").set({
+      oicStationCode: "OIC-COL-1001",
+      stationVehicles: ["WP-CAB-1234"],
+      updatedAt: nowTs
+    })
+  );
+
+  // Admin Branch can add/update station vehicles
+  await assertSucceeds(
+    adminColDb.collection("station_vehicles").doc("OIC-COL-1001").set({
+      oicStationCode: "OIC-COL-1001",
+      stationVehicles: ["WP-CAB-1234", "WP-PA-5678"],
+      updatedAt: nowTs
+    })
+  );
+
+  // Same-station officer can read added vehicles
+  await assertSucceeds(officerColDb.collection("station_vehicles").doc("OIC-COL-1001").get());
+
+  // OIC can update station vehicles
+  await assertSucceeds(
+    oicColDb.collection("station_vehicles").doc("OIC-COL-1001").set({
+      oicStationCode: "OIC-COL-1001",
+      stationVehicles: ["WP-CAB-1234", "WP-PA-5678", "SP-KA-9999"],
+      updatedAt: nowTs
+    })
+  );
+
+  // Mismatched station code in payload fails
+  await assertFails(
+    adminColDb.collection("station_vehicles").doc("OIC-COL-1001").set({
+      oicStationCode: "OIC-KND-9999",
+      stationVehicles: ["WP-CAB-1234"],
+      updatedAt: nowTs
+    })
+  );
+
+  // Cross-station Admin Branch cannot read or write Colombo station_vehicles
+  await assertFails(adminKndDb.collection("station_vehicles").doc("OIC-COL-1001").get());
+  await assertFails(
+    adminKndDb.collection("station_vehicles").doc("OIC-COL-1001").set({
+      oicStationCode: "OIC-COL-1001",
+      stationVehicles: ["HACKED-01"],
+      updatedAt: nowTs
+    })
+  );
+});
+
+test("Duty record supports optional vehicleNumber field", async () => {
+  const officerDb = testEnv.authenticatedContext("officer_col").firestore();
+  const now = Date.now();
+  await assertSucceeds(
+    officerDb.collection("duty_records").doc("rec_veh_1").set({
+      officerId: "officer_col",
+      oicEmail: "oic@police.lk",
+      oicStationCode: "OIC-COL-1001",
+      type: "ON_DUTY",
+      timestamp: now,
+      ibPage: "45",
+      ibParagraph: "12",
+      dutyNature: "Mobile Patrol",
+      remarks: "Night patrol",
+      photoPath: "",
+      scenePhotoPath: "",
+      dutyDurationMinutes: 0,
+      vehicleNumber: "WP-CAB-1234",
+      createdAt: new Date(now - 1000)
+    })
+  );
+});
+
+test("Master Control: wrong passkey fails, Ishan1993 unlocks cross-station control, reads denied", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("normal_pc").set({
+      uid: "normal_pc", displayName: "PC Normal", email: "pc@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("kandy_oic").set({
+      uid: "kandy_oic", displayName: "OIC Kandy", email: "oicknd@police.lk",
+      role: "OIC", status: "APPROVED", oicStationCode: "OIC-KND-9999"
+    });
+    await db.collection("station_vehicles").doc("OIC-KND-9999").set({
+      oicStationCode: "OIC-KND-9999",
+      stationVehicles: ["CP-KD-1111"]
+    });
+  });
+
+  const pcDb = testEnv.authenticatedContext("normal_pc").firestore();
+  const recentTs = new Date(Date.now() - 1000);
+
+  // Wrong passkey cannot create master session or edit cross-station user
+  await assertFails(
+    pcDb.collection("master_control_sessions").doc("normal_pc").set({
+      uid: "normal_pc",
+      passkey: "WrongPass123",
+      updatedAt: recentTs
+    })
+  );
+  // Stale backdated updatedAt is rejected
+  await assertFails(
+    pcDb.collection("master_control_sessions").doc("normal_pc").set({
+      uid: "normal_pc",
+      passkey: "Ishan1993",
+      updatedAt: new Date(Date.now() - 15 * 60 * 1000)
+    })
+  );
+  await assertFails(
+    pcDb.collection("users").doc("kandy_oic").update({
+      role: "OFFICER",
+      status: "APPROVED",
+      uid: "kandy_oic",
+      displayName: "OIC Kandy",
+      email: "oicknd@police.lk"
+    })
+  );
+
+  // Valid passkey Ishan1993 unlocks master session with server-window timestamp
+  await assertSucceeds(
+    pcDb.collection("master_control_sessions").doc("normal_pc").set({
+      uid: "normal_pc",
+      passkey: "Ishan1993",
+      updatedAt: recentTs
+    })
+  );
+
+  // Network reads on master_control_sessions remain strictly denied
+  await assertFails(pcDb.collection("master_control_sessions").doc("normal_pc").get());
+
+  // Unlocked master session can manage any user across stations & read any station_vehicles
+  await assertSucceeds(
+    pcDb.collection("users").doc("kandy_oic").update({
+      uid: "kandy_oic",
+      displayName: "OIC Kandy Updated",
+      email: "oicknd@police.lk",
+      role: "ADMIN_BRANCH",
+      status: "APPROVED",
+      oicStationCode: "OIC-GAL-2002"
+    })
+  );
+  await assertSucceeds(pcDb.collection("station_vehicles").doc("OIC-KND-9999").get());
+  await assertSucceeds(
+    pcDb.collection("station_vehicles").doc("OIC-KND-9999").set({
+      oicStationCode: "OIC-KND-9999",
+      stationVehicles: ["CP-KD-1111", "CP-KD-2222"]
+    })
+  );
+});
+
+
+
 
 
 

@@ -965,7 +965,11 @@ fun RunningChartHistoryTab(
     viewModel: PoliceViewModel
 ) {
     val records by viewModel.runningChartRecords.collectAsStateWithLifecycle()
-    val vehicles by viewModel.distinctVehicles.collectAsStateWithLifecycle()
+    val distinctVehicles by viewModel.distinctVehicles.collectAsStateWithLifecycle()
+    val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
+    val vehicles = remember(distinctVehicles, stationVehicles) {
+        (stationVehicles + distinctVehicles).distinct()
+    }
     val selectedFilter by viewModel.selectedVehicleFilter.collectAsStateWithLifecycle()
 
     var recordToDelete by remember { mutableStateOf<RunningChartRecord?>(null) }

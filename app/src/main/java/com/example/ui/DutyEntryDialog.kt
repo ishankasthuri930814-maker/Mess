@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Security
@@ -81,6 +82,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,6 +114,7 @@ fun DutyEntryDialog(
     assignedDuty: com.example.data.DutyAssignment? = null,
     currentUserUid: String = "",
     activeSingleSlotHolders: Map<String, ReserveHolderInfo> = emptyMap(),
+    stationVehicles: List<String> = emptyList(),
     onVerifyAdminPasscode: ((String) -> Boolean)? = null,
     onDismiss: () -> Unit,
     onSubmit: (
@@ -121,6 +124,7 @@ fun DutyEntryDialog(
         paragraph: String,
         nature: String,
         remarks: String,
+        vehicleNumber: String,
         photoUri: Uri?,
         scenePhotoUri: Uri?,
         dutyDurationMinutes: Long,
@@ -155,6 +159,7 @@ fun DutyEntryDialog(
 
     var dutyNature by remember { mutableStateOf(defaultNature) }
     var remarks by remember { mutableStateOf(editingRecord?.remarks ?: "") }
+    var selectedVehicle by remember { mutableStateOf(editingRecord?.vehicleNumber ?: "") }
     var isHandoverConfirmed by remember { mutableStateOf(false) }
 
     var adminPasscodeInput by remember { mutableStateOf("") }
@@ -340,6 +345,7 @@ fun DutyEntryDialog(
             ibParagraph,
             dutyNature,
             remarks,
+            selectedVehicle.trim().uppercase(),
             ibPhotoUri,
             scenePhotoUri,
             totalDurationMin,
@@ -843,6 +849,117 @@ fun DutyEntryDialog(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Station Vehicle Selection for duty trips (optional)
+                    if (dutyType == "ON_DUTY" || dutyType == "EXTRA_DUTY" || selectedVehicle.isNotBlank()) {
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.DirectionsCar,
+                                        contentDescription = null,
+                                        tint = PoliceThemeColors.greenText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "රාජකාරිය සඳහා භාවිතා කරන වාහනය (Station Vehicle)",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                if (stationVehicles.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = selectedVehicle.isBlank(),
+                                            onClick = { selectedVehicle = "" },
+                                            label = {
+                                                Text(
+                                                    text = "වාහනයක් නැත",
+                                                    fontSize = 10.5.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        )
+                                        stationVehicles.forEach { veh ->
+                                            val isSelected = selectedVehicle.equals(veh, ignoreCase = true)
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    selectedVehicle = if (isSelected) "" else veh
+                                                },
+                                                leadingIcon = if (isSelected) {
+                                                    {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Done,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                } else null,
+                                                label = {
+                                                    Text(
+                                                        text = veh,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = DutyActiveGreen.copy(alpha = 0.2f),
+                                                    selectedLabelColor = PoliceThemeColors.greenText
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = selectedVehicle,
+                                    onValueChange = { selectedVehicle = it.uppercase() },
+                                    label = { Text("වාහන අංකය (විකල්ප / Optional)", fontSize = 11.sp) },
+                                    placeholder = {
+                                        Text(
+                                            text = if (stationVehicles.isEmpty()) "e.g. WP-CAB-1234" else "ලැයිස්තුවෙන් තෝරන්න හෝ අංකය ටයිප් කරන්න",
+                                            fontSize = 11.sp
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    trailingIcon = if (selectedVehicle.isNotBlank()) {
+                                        {
+                                            IconButton(onClick = { selectedVehicle = "" }, modifier = Modifier.size(28.dp)) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear vehicle", modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    } else null,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("duty_vehicle_input")
+                                )
                             }
                         }
                     }

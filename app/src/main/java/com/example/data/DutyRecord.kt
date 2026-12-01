@@ -26,7 +26,8 @@ data class DutyRecord(
     val scenePhotoPath: String? = null,
     val dutyDurationMinutes: Long = 0L,
     val originalSizeKb: Int = 0,
-    val compressedSizeKb: Int = 0
+    val compressedSizeKb: Int = 0,
+    val vehicleNumber: String = ""
 ) {
     @ServerTimestamp @Ignore var createdAt: Timestamp? = null
 }

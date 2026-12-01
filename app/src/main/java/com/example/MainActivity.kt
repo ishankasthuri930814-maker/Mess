@@ -15,8 +15,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +86,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -147,6 +155,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 import com.example.location.BackgroundLocationService
+import com.example.notifications.PoliceNotificationSyncService
 import com.example.streaming.LiveMonitorService
 import com.example.ui.AdminBranchLoginScreen
 import com.example.ui.AdminBranchRegistrationScreen
@@ -275,12 +284,35 @@ class MainActivity : ComponentActivity() {
             viewModel.openBulletinBoardFromNotification()
             intent.removeExtra("open_bulletin_board")
         }
+        if (intent.getBooleanExtra("open_notifications_inbox", false)) {
+            viewModel.openNotificationsInboxFromNotification()
+            intent.removeExtra("open_notifications_inbox")
+        }
+    }
+}
+
+@Composable
+fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
+    val isMasterPasswordPromptOpen by viewModel.isMasterPasswordPromptOpen.collectAsStateWithLifecycle()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        MainPoliceContent(viewModel = viewModel, isDarkTheme = isDarkTheme)
+
+        com.example.ui.MasterAdminPasswordDialog(
+            isOpen = isMasterPasswordPromptOpen,
+            onDismiss = { viewModel.dismissMasterPasswordPrompt() },
+            onUnlock = { pass, onOk, onErr ->
+                viewModel.unlockMasterControl(pass, onSuccess = onOk, onError = onErr)
+            }
+        )
+
+        com.example.ui.MasterAdminPanelDialog(viewModel = viewModel)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
+private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
     val isProfileLoaded by viewModel.isProfileLoaded.collectAsStateWithLifecycle()
@@ -290,22 +322,36 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     val rootContext = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    LaunchedEffect(appUser?.uid, appUser?.status, appUser?.oicStationCode, appUser?.role) {
+        val u = appUser
+        if (u != null && u.status == "APPROVED") {
+            PoliceNotificationSyncService.startIfApproved(rootContext, u)
+        } else {
+            PoliceNotificationSyncService.stop(rootContext)
+        }
+    }
+
     DisposableEffect(lifecycleOwner, appUser?.uid, appUser?.isOnDuty, appUser?.status) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     viewModel.setAppInForeground(true)
+                    PoliceNotificationSyncService.startIfApproved(rootContext, appUser)
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.setAppInForeground(true)
                     viewModel.syncLocationTrackingOnLifecycle()
                     viewModel.syncMediaPermissions(rootContext)
+                    PoliceNotificationSyncService.startIfApproved(rootContext, appUser)
                     LiveMonitorService.ensureStandbyIfOnDuty(rootContext, appUser)
                     viewModel.activatePendingLiveMonitorFromForeground(rootContext)
                 }
                 Lifecycle.Event.ON_STOP -> {
                     viewModel.setAppInForeground(false)
                     val u = appUser
+                    if (u != null && u.status == "APPROVED") {
+                        PoliceNotificationSyncService.startIfApproved(rootContext, u)
+                    }
                     if (u != null &&
                         u.role == "OFFICER" &&
                         u.status == "APPROVED" &&
@@ -375,7 +421,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                     onSelectDarkMode = { viewModel.setDarkMode(it) },
                     onSelectOIC = { viewModel.setAuthPortal(AuthPortal.OIC) },
                     onSelectAdminBranch = { viewModel.setAuthPortal(AuthPortal.ADMIN_BRANCH) },
-                    onSelectOfficer = { viewModel.setAuthPortal(AuthPortal.OFFICER) }
+                    onSelectOfficer = { viewModel.setAuthPortal(AuthPortal.OFFICER) },
+                    onSecretMasterTap = { viewModel.openMasterPasswordPrompt() }
                 )
             }
             AuthPortal.OIC -> {
@@ -384,7 +431,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                     isDarkTheme = isDarkTheme,
                     onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) },
                     onBack = { viewModel.setAuthPortal(AuthPortal.CHOOSER) },
-                    onLoginSuccess = { viewModel.markSignedIn() }
+                    onLoginSuccess = { viewModel.markSignedIn() },
+                    onSecretMasterTap = { viewModel.openMasterPasswordPrompt() }
                 )
             }
             AuthPortal.ADMIN_BRANCH -> {
@@ -393,7 +441,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                     isDarkTheme = isDarkTheme,
                     onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) },
                     onBack = { viewModel.setAuthPortal(AuthPortal.CHOOSER) },
-                    onLoginSuccess = { viewModel.markSignedIn() }
+                    onLoginSuccess = { viewModel.markSignedIn() },
+                    onSecretMasterTap = { viewModel.openMasterPasswordPrompt() }
                 )
             }
             AuthPortal.OFFICER -> {
@@ -402,7 +451,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                     isDarkTheme = isDarkTheme,
                     onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) },
                     onBack = { viewModel.setAuthPortal(AuthPortal.CHOOSER) },
-                    onLoginSuccess = { viewModel.markSignedIn() }
+                    onLoginSuccess = { viewModel.markSignedIn() },
+                    onSecretMasterTap = { viewModel.openMasterPasswordPrompt() }
                 )
             }
         }
@@ -438,7 +488,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
         OICDashboardScreen(
             viewModel = viewModel,
             isDarkTheme = isDarkTheme,
-            onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) }
+            onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) },
+            onSecretMasterTap = { viewModel.openMasterPasswordPrompt() }
         )
         StationCallDialog(viewModel = viewModel)
         return
@@ -492,7 +543,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
             AdminBranchDashboardScreen(
                 viewModel = viewModel,
                 isDarkTheme = isDarkTheme,
-                onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) }
+                onToggleDarkMode = { viewModel.setDarkMode(!isDarkTheme) },
+                onSecretMasterTap = { viewModel.openMasterPasswordPrompt() }
             )
             StationCallDialog(viewModel = viewModel)
         }
@@ -633,6 +685,8 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     val unreadChatCount by viewModel.totalUnreadChatCount.collectAsStateWithLifecycle()
     val pendingOpenChatHub by viewModel.pendingOpenChatHub.collectAsStateWithLifecycle()
     val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
+    val pendingOpenNotificationsInbox by viewModel.pendingOpenNotificationsInbox.collectAsStateWithLifecycle()
+    val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
     val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
     val nearbyEmergencyAlerts by viewModel.nearbyEmergencyAlerts.collectAsStateWithLifecycle()
     val myCurrentLocation by viewModel.myCurrentLocation.collectAsStateWithLifecycle()
@@ -642,6 +696,17 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
     val incomingMonitorSession by viewModel.incomingMonitorSession.collectAsStateWithLifecycle()
     val activeStreamingSessionId by LiveMonitorService.activeStreamingSessionId.collectAsStateWithLifecycle()
     val isOnDuty = appUser?.isOnDuty ?: (latestShift?.type == "ON_DUTY")
+
+    LaunchedEffect(isNotificationsDialogOpen) {
+        viewModel.setNotificationsDialogOpen(isNotificationsDialogOpen)
+    }
+
+    LaunchedEffect(pendingOpenNotificationsInbox) {
+        if (pendingOpenNotificationsInbox) {
+            isNotificationsDialogOpen = true
+            viewModel.consumePendingNotificationsInbox()
+        }
+    }
 
     LaunchedEffect(pendingOpenChatHub) {
         if (pendingOpenChatHub) {
@@ -774,10 +839,27 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        var officerShieldTaps by remember { mutableIntStateOf(0) }
+                        var officerLastTapMs by remember { mutableLongStateOf(0L) }
+                        val shieldInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
-                                .background(BadgeGold, CircleShape),
+                                .clip(CircleShape)
+                                .background(BadgeGold)
+                                .clickable(
+                                    interactionSource = shieldInteraction,
+                                    indication = null
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    officerShieldTaps = if (now - officerLastTapMs <= 4000L) officerShieldTaps + 1 else 1
+                                    officerLastTapMs = now
+                                    if (officerShieldTaps >= 7) {
+                                        officerShieldTaps = 0
+                                        viewModel.openMasterPasswordPrompt()
+                                    }
+                                }
+                                .testTag("officer_top_secret_shield"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -793,7 +875,9 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                                 text = "All In One Police",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = if (officerProfile?.badgeNumber?.isNotBlank() == true) {
@@ -802,7 +886,9 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                                     "ශ්‍රී ලංකා පොලීසිය"
                                 },
                                 fontSize = 11.sp,
-                                color = BadgeGold
+                                color = BadgeGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -1138,79 +1224,85 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                when (currentScreen) {
-                    Screen.DASHBOARD -> DashboardScreen(
-                        viewModel = viewModel,
-                        onNavigateToDuty = { currentScreen = Screen.DUTY },
-                        onNavigateToRunningChart = { currentScreen = Screen.RUNNING_CHART },
-                        onNavigateToDirectory = { currentScreen = Screen.DIRECTORY },
-                        onNavigateToMess = { currentScreen = Screen.MESS },
-                        onNavigateToProfile = { currentScreen = Screen.PROFILE },
-                        onOpenDutyDialog = { type ->
-                            dutyDialogInitialType = type
-                            isDutyDialogOpen = true
-                        },
-                        onOpenMealDialog = { type ->
-                            mealDialogType = type
-                            mealDialogExisting = null
-                            isMealDialogOpen = true
-                        },
-                        onViewPhoto = { path, title, compKb, origKb ->
-                            activePhotoView = ActivePhotoView(path, title, compKb, origKb)
-                        },
-                        onOpenMap = { viewModel.openRouteMapDialog() },
-                        onOpenSos = { isSendSosDialogOpen = true },
-                        onOpenBulletins = { isBulletinDialogOpen = true },
-                        onOpenFieldToolkit = { isFieldToolkitOpen = true }
-                    )
+                AnimatedContent(
+                    targetState = currentScreen,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "officer_nav_anim"
+                ) { screen ->
+                    when (screen) {
+                        Screen.DASHBOARD -> DashboardScreen(
+                            viewModel = viewModel,
+                            onNavigateToDuty = { currentScreen = Screen.DUTY },
+                            onNavigateToRunningChart = { currentScreen = Screen.RUNNING_CHART },
+                            onNavigateToDirectory = { currentScreen = Screen.DIRECTORY },
+                            onNavigateToMess = { currentScreen = Screen.MESS },
+                            onNavigateToProfile = { currentScreen = Screen.PROFILE },
+                            onOpenDutyDialog = { type ->
+                                dutyDialogInitialType = type
+                                isDutyDialogOpen = true
+                            },
+                            onOpenMealDialog = { type ->
+                                mealDialogType = type
+                                mealDialogExisting = null
+                                isMealDialogOpen = true
+                            },
+                            onViewPhoto = { path, title, compKb, origKb ->
+                                activePhotoView = ActivePhotoView(path, title, compKb, origKb)
+                            },
+                            onOpenMap = { viewModel.openRouteMapDialog() },
+                            onOpenSos = { isSendSosDialogOpen = true },
+                            onOpenBulletins = { isBulletinDialogOpen = true },
+                            onOpenFieldToolkit = { isFieldToolkitOpen = true }
+                        )
 
-                Screen.DUTY -> DutyScreen(
-                    viewModel = viewModel,
-                    onOpenDutyDialog = { type ->
-                        editingDutyRecord = null
-                        dutyDialogInitialType = type
-                        isDutyDialogOpen = true
-                    },
-                    onEditDutyRecord = { record ->
-                        editingDutyRecord = record
-                        dutyDialogInitialType = record.type
-                        isDutyDialogOpen = true
-                    },
-                    onViewPhoto = { path, title, compKb, origKb ->
-                        activePhotoView = ActivePhotoView(path, title, compKb, origKb)
+                        Screen.DUTY -> DutyScreen(
+                            viewModel = viewModel,
+                            onOpenDutyDialog = { type ->
+                                editingDutyRecord = null
+                                dutyDialogInitialType = type
+                                isDutyDialogOpen = true
+                            },
+                            onEditDutyRecord = { record ->
+                                editingDutyRecord = record
+                                dutyDialogInitialType = record.type
+                                isDutyDialogOpen = true
+                            },
+                            onViewPhoto = { path, title, compKb, origKb ->
+                                activePhotoView = ActivePhotoView(path, title, compKb, origKb)
+                            }
+                        )
+
+                        Screen.TEAM_DUTY -> TeamDutyScreen(
+                            viewModel = viewModel,
+                            onViewPhoto = { path, title, compKb, origKb ->
+                                activePhotoView = ActivePhotoView(path, title, compKb, origKb)
+                            }
+                        )
+
+                        Screen.RUNNING_CHART -> RunningChartScreen(
+                            viewModel = viewModel
+                        )
+
+                        Screen.DIRECTORY -> DirectoryScreen(
+                            viewModel = viewModel
+                        )
+
+                        Screen.MESS -> MessScreen(
+                            viewModel = viewModel,
+                            onOpenMealDialog = { type, existing ->
+                                mealDialogType = type
+                                mealDialogExisting = existing
+                                isMealDialogOpen = true
+                            },
+                            onViewPhoto = { path, title, compKb, origKb ->
+                                activePhotoView = ActivePhotoView(path, title, compKb, origKb)
+                            }
+                        )
+
+                        Screen.PROFILE -> ProfileScreen(
+                            viewModel = viewModel
+                        )
                     }
-                )
-
-                Screen.TEAM_DUTY -> TeamDutyScreen(
-                    viewModel = viewModel,
-                    onViewPhoto = { path, title, compKb, origKb ->
-                        activePhotoView = ActivePhotoView(path, title, compKb, origKb)
-                    }
-                )
-
-                Screen.RUNNING_CHART -> RunningChartScreen(
-                    viewModel = viewModel
-                )
-
-                Screen.DIRECTORY -> DirectoryScreen(
-                    viewModel = viewModel
-                )
-
-                Screen.MESS -> MessScreen(
-                    viewModel = viewModel,
-                    onOpenMealDialog = { type, existing ->
-                        mealDialogType = type
-                        mealDialogExisting = existing
-                        isMealDialogOpen = true
-                    },
-                    onViewPhoto = { path, title, compKb, origKb ->
-                        activePhotoView = ActivePhotoView(path, title, compKb, origKb)
-                    }
-                )
-
-                    Screen.PROFILE -> ProfileScreen(
-                        viewModel = viewModel
-                    )
                 }
             }
         }
@@ -1225,12 +1317,13 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
             assignedDuty = myTodayAssignedDuty,
             currentUserUid = appUser?.uid ?: "",
             activeSingleSlotHolders = stationActiveSingleSlotHolders,
+            stationVehicles = stationVehicles,
             onVerifyAdminPasscode = { enteredPin -> viewModel.verifyAdminDailyPasscode(enteredPin) },
             onDismiss = {
                 isDutyDialogOpen = false
                 editingDutyRecord = null
             },
-            onSubmit = { type, timestamp, page, paragraph, nature, remarks, photoUri, scenePhotoUri, durationMinutes, isHandoverConfirmed, onError ->
+            onSubmit = { type, timestamp, page, paragraph, nature, remarks, vehicleNumber, photoUri, scenePhotoUri, durationMinutes, isHandoverConfirmed, onError ->
                 val currentEdit = editingDutyRecord
                 if (currentEdit != null) {
                     viewModel.updateDutyRecord(
@@ -1245,6 +1338,7 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                         photoUri = photoUri,
                         scenePhotoUri = scenePhotoUri,
                         dutyDurationMinutes = durationMinutes,
+                        vehicleNumber = vehicleNumber,
                         onSuccess = {
                             isDutyDialogOpen = false
                             editingDutyRecord = null
@@ -1263,6 +1357,7 @@ fun MainPoliceApp(viewModel: PoliceViewModel, isDarkTheme: Boolean) {
                         photoUri = photoUri,
                         scenePhotoUri = scenePhotoUri,
                         dutyDurationMinutes = durationMinutes,
+                        vehicleNumber = vehicleNumber,
                         isHandoverConfirmed = isHandoverConfirmed,
                         onSuccess = {
                             isDutyDialogOpen = false
