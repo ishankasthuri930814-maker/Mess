@@ -31,14 +31,17 @@ fun Context.findActivity(): Activity? {
 }
 
 private fun resolveDefaultWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier(
-        "default_web_client_id",
-        "string",
-        context.packageName
-    )
-    if (resId == 0) return null
-    return context.getString(resId).trim().takeIf {
-        it.isNotEmpty() && !it.startsWith("placeholder", ignoreCase = true)
+    return try {
+        context.getString(com.example.R.string.default_web_client_id).trim().takeIf {
+            it.isNotEmpty() && !it.startsWith("placeholder", ignoreCase = true)
+        }
+    } catch (_: Exception) {
+        val resId = context.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            context.packageName
+        )
+        if (resId == 0) null else context.getString(resId).trim().takeIf { it.isNotEmpty() }
     }
 }
 
