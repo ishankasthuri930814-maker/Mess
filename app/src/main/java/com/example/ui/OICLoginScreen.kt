@@ -224,6 +224,16 @@ fun OICLoginScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    EmailPasswordAuthSection(
+                        isDarkCard = true,
+                        isLoadingExternal = isLoading,
+                        onLoadingChange = { isLoading = it },
+                        onErrorChange = { errorMessage = it },
+                        onAuthSuccess = onLoginSuccess
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     TextButton(onClick = onBack) {
                         Text("පොලිස් නිලධාරී පිවිසුම වෙත යන්න", color = Color.White.copy(alpha = 0.8f))
                     }

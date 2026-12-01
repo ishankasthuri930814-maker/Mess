@@ -4967,9 +4967,11 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
             val matchesFilter = when (filter) {
                 "ALL" -> true
+                "OFFICERS_API" -> contact.source == "OFFICERS_API"
+                "STATION_API" -> contact.source == "STATION_API"
+                "SHEET" -> contact.source == "SHEET"
                 "POLICE" -> contact.designation.contains("Police", ignoreCase = true) || contact.rank.isNotBlank()
                 "EMERGENCY" -> contact.designation.contains("Emergency", ignoreCase = true) || contact.oicCrime.isNotBlank()
-                "HQ" -> contact.designation.contains("HQ", ignoreCase = true) || contact.designation.contains("Division", ignoreCase = true) || contact.rank.contains("DIG", ignoreCase = true)
                 else -> true
             }
             matchesQuery && matchesFilter

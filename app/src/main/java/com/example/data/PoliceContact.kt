@@ -15,7 +15,8 @@ data class PoliceContact(
     val oicVice: String = "",
     val oicCommunity: String = "",
     val locationGeo: String = "",
-    val locationAddress: String = ""
+    val locationAddress: String = "",
+    val source: String = "ALL" // "SHEET", "OFFICERS_API", "STATION_API"
 ) {
     val displayName: String
         get() = designation.ifBlank { name.ifBlank { "Police Contact" } }

@@ -377,14 +377,14 @@ fun DirectoryScreen(
             }
         }
 
-        // 4. Filter Chips (All, Police, Emergency, HQ)
+        // 4. Filter Chips (All, Officers API, Station API, Sheet Contacts)
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    "ALL" to "All",
-                    "POLICE" to "Police Stations",
-                    "EMERGENCY" to "Emergency / OIC",
-                    "HQ" to "Headquarters & Divisions"
+                    "ALL" to "සම්පූර්ණ (All)",
+                    "OFFICERS_API" to "Officers API",
+                    "STATION_API" to "Station API",
+                    "SHEET" to "Sheet Contacts"
                 ).forEach { (key, label) ->
                     item {
                         FilterChip(
@@ -541,6 +541,21 @@ fun PoliceContactCard(
                             text = contact.rank,
                             color = PoliceThemeColors.goldText,
                             fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                } else if (contact.source != "SHEET") {
+                    val badgeLabel = if (contact.source == "OFFICERS_API") "Officers API" else "Station API"
+                    val badgeColor = if (contact.source == "OFFICERS_API") Color(0xFF2563EB) else Color(0xFF059669)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = badgeColor.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            color = badgeColor,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )

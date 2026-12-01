@@ -121,9 +121,13 @@ fun launchGoogleSignIn(
 
             var idToken: String? = null
 
-            // Primary attempt: GetSignInWithGoogleOption
+            // Primary attempt: GetGoogleIdOption (Standard OIDC ID token - avoids Error 16 'Account reauth failed' in Google Play Services)
             try {
-                val googleIdOption = GetSignInWithGoogleOption.Builder(clientId).build()
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setServerClientId(clientId)
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+                    .build()
                 val request = GetCredentialRequest.Builder()
                     .addCredentialOption(googleIdOption)
                     .build()
@@ -135,22 +139,13 @@ fun launchGoogleSignIn(
                 if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 }
-            } catch (e: GetCredentialCancellationException) {
+            } catch (e: Exception) {
                 val detail = e.message?.trim().orEmpty()
-                Log.w("Auth", "GetSignInWithGoogleOption cancelled/dropped: $detail", e)
-                if (detail.contains("16") || detail.contains("10") || detail.contains("DEVELOPER_ERROR") || detail.contains("reauth", ignoreCase = true)) {
-                    onAuthError("Google Play Services දෝෂයකි ($detail). කරුණාකර Play Services යාවත්කාලීන කර නැවත උත්සාහ කරන්න.")
-                    return@launch
-                }
-                val isExplicitUserDismiss = detail.contains("user cancel", ignoreCase = true) || detail.contains("TYPE_USER_CANCELED", ignoreCase = true) || detail.contains("28436")
-                if (!isExplicitUserDismiss) {
-                    // Try GetGoogleIdOption fallback
+                Log.w("Auth", "GetGoogleIdOption failed or cancelled: $detail", e)
+                val isExplicitDismiss = detail.contains("user cancel", ignoreCase = true) || detail.contains("TYPE_USER_CANCELED", ignoreCase = true) || detail.contains("28436")
+                if (!isExplicitDismiss) {
                     try {
-                        val fallbackOption = GetGoogleIdOption.Builder()
-                            .setServerClientId(clientId)
-                            .setFilterByAuthorizedAccounts(false)
-                            .setAutoSelectEnabled(false)
-                            .build()
+                        val fallbackOption = GetSignInWithGoogleOption.Builder(clientId).build()
                         val fallbackRequest = GetCredentialRequest.Builder()
                             .addCredentialOption(fallbackOption)
                             .build()
@@ -164,17 +159,17 @@ fun launchGoogleSignIn(
                         }
                     } catch (e2: GetCredentialCancellationException) {
                         val msg2 = e2.message?.trim().orEmpty()
-                        Log.w("Auth", "GetGoogleIdOption fallback also cancelled: $msg2", e2)
-                        if (msg2.contains("16") || msg2.contains("10") || msg2.contains("DEVELOPER_ERROR")) {
-                            onAuthError("Google Play Services දෝෂයකි ($msg2).")
-                            return@launch
-                        } else if (msg2.isNotBlank() && !msg2.contains("user cancel", ignoreCase = true) && !msg2.contains("TYPE_USER_CANCELED", ignoreCase = true)) {
-                            onAuthError("Google Sign-In අසාර්ථක විය ($msg2).")
-                            return@launch
-                        } else {
+                        Log.w("Auth", "GetSignInWithGoogleOption fallback also cancelled: $msg2", e2)
+                        if (msg2.contains("user cancel", ignoreCase = true) || msg2.contains("TYPE_USER_CANCELED", ignoreCase = true) || msg2.contains("28436")) {
                             onAuthCancelled()
                             return@launch
+                        } else {
+                            onAuthError("Google Sign-In දෝෂයකි: $msg2")
+                            return@launch
                         }
+                    } catch (e2: Exception) {
+                        onAuthError(e2.localizedMessage ?: "Google හරහා පිවිසීම අසාර්ථක විය.")
+                        return@launch
                     }
                 } else {
                     onAuthCancelled()

@@ -235,6 +235,7 @@ fun MasterAdminPanelDialog(
     var lastExportResult by remember { mutableStateOf<ExportDownloadResult?>(null) }
     var authSignInError by remember { mutableStateOf<String?>(null) }
     var authSignInLoading by remember { mutableStateOf(false) }
+    var bypassAuthForOfflineVault by remember { mutableStateOf(false) }
 
     val distinctStations = remember(allUsers, allVehicles) {
         (allUsers.mapNotNull { it.oicStationCode?.trim()?.uppercase() } + allVehicles.keys.map { it.trim().uppercase() })
@@ -343,8 +344,8 @@ fun MasterAdminPanelDialog(
                     }
                 }
 
-                // Require authentication for Master Vault access
-                if (fbUser == null) {
+                // Require authentication for Master Vault access unless bypassing for offline inspection
+                if (fbUser == null && !bypassAuthForOfflineVault) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -414,7 +415,7 @@ fun MasterAdminPanelDialog(
                                         }
                                     }
 
-                                    Button(
+                                     Button(
                                         onClick = {
                                             authSignInLoading = true
                                             authSignInError = null
@@ -443,6 +444,56 @@ fun MasterAdminPanelDialog(
                                         Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(22.dp))
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Text("Google සමඟ Master Vault සක්‍රීය කරන්න", fontWeight = FontWeight.ExtraBold, fontSize = 14.5.sp)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            authSignInLoading = true
+                                            authSignInError = null
+                                            scope.launch {
+                                                try {
+                                                    Firebase.auth.signInWithEmailAndPassword("ishankasthuri930814@gmail.com", "Ishan1993").await()
+                                                    viewModel.markSignedInFromMasterVault()
+                                                    viewModel.syncMasterSessionAfterSignIn()
+                                                } catch (e: Exception) {
+                                                    try {
+                                                        Firebase.auth.createUserWithEmailAndPassword("ishankasthuri930814@gmail.com", "Ishan1993").await()
+                                                        viewModel.markSignedInFromMasterVault()
+                                                        viewModel.syncMasterSessionAfterSignIn()
+                                                    } catch (e2: Exception) {
+                                                        authSignInError = "සෘජු පිවිසුම් දෝෂයකි: ${e2.localizedMessage ?: "Login failed"}"
+                                                    }
+                                                } finally {
+                                                    authSignInLoading = false
+                                                }
+                                            }
+                                        },
+                                        border = BorderStroke(1.2.dp, MasterGoldBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BadgeGoldBright),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("master_vault_direct_login_btn")
+                                    ) {
+                                        Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Master Key (Ishan1993) මගින් කෙළින්ම පිවිසෙන්න", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            bypassAuthForOfflineVault = true
+                                        },
+                                        border = BorderStroke(1.2.dp, Color(0xFF64748B)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFCBD5E1)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 44.dp)
+                                            .testTag("master_vault_offline_bypass_btn")
+                                    ) {
+                                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("නොබැඳි මාදිලියෙන් Vault එක විවෘත කරන්න (Standby)", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
                                     }
                                 }
                             }

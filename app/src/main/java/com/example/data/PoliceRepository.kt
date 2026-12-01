@@ -1727,7 +1727,8 @@ class PoliceRepository(
                         oicVice = obj.optString("oicVice", ""),
                         oicCommunity = obj.optString("oicCommunity", ""),
                         locationGeo = obj.optString("locationGeo", ""),
-                        locationAddress = obj.optString("locationAddress", "")
+                        locationAddress = obj.optString("locationAddress", ""),
+                        source = "SHEET"
                     )
                 )
             }
@@ -1740,45 +1741,76 @@ class PoliceRepository(
 
     suspend fun fetchLiveGoogleSheetContacts(): List<PoliceContact>? = withContext(Dispatchers.IO) {
         try {
-            val urlString = "https://sheets.googleapis.com/v4/spreadsheets/1tMu-Wpwht7dH0NF4YSfiWjlttS_WOsgrbfJ3_zsJYd0/values/Sheet1!A1:Z1000?key=AIzaSyC6wDD_qFJmgK3tQICKrmgh6IgtWUbI0ps"
-            val connection = URL(urlString).openConnection() as HttpURLConnection
-            connection.connectTimeout = 8000
-            connection.readTimeout = 8000
-            connection.requestMethod = "GET"
+            val list = mutableListOf<PoliceContact>()
 
-            if (connection.responseCode == 200) {
-                val response = connection.inputStream.bufferedReader().use { it.readText() }
-                val root = JSONObject(response)
-                val values = root.optJSONArray("values") ?: return@withContext null
-                val list = mutableListOf<PoliceContact>()
-                for (i in 1 until values.length()) {
-                    val row = values.getJSONArray(i)
-                    fun col(idx: Int): String = if (idx < row.length()) row.optString(idx, "").trim() else ""
-                    val contact = PoliceContact(
-                        designation = col(0),
-                        rank = col(1),
-                        name = col(2),
-                        officeNo = col(3),
-                        officeNo2 = col(4),
-                        mobileNo = col(5),
-                        officeNo3 = col(6),
-                        fax = col(7),
-                        email = col(8),
-                        oicTraffic = col(9),
-                        oicCrime = col(10),
-                        oicVice = col(11),
-                        oicCommunity = col(12),
-                        locationGeo = col(13),
-                        locationAddress = col(14)
-                    )
-                    if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
-                        list.add(contact)
+            // 1. Fetch officers contact list
+            try {
+                val url1 = URL("http://apps.police.lk:45565/officers/contact-list")
+                val conn1 = url1.openConnection() as HttpURLConnection
+                conn1.connectTimeout = 6000
+                conn1.readTimeout = 6000
+                conn1.requestMethod = "GET"
+                if (conn1.responseCode == 200) {
+                    val resp1 = conn1.inputStream.bufferedReader().use { it.readText() }
+                    val arr1 = JSONArray(resp1)
+                    for (i in 0 until arr1.length()) {
+                        val obj = arr1.getJSONObject(i)
+                        val contact = PoliceContact(
+                            designation = obj.optString("designation", ""),
+                            rank = obj.optString("rank", ""),
+                            name = obj.optString("name", ""),
+                            officeNo = obj.optString("general_no", obj.optString("officeNo", "")),
+                            officeNo2 = obj.optString("other_contacts", ""),
+                            mobileNo = obj.optString("mobile_no", obj.optString("mobileNo", "")),
+                            officeNo3 = "",
+                            fax = obj.optString("fax", ""),
+                            email = obj.optString("email", ""),
+                            locationAddress = obj.optString("station", ""),
+                            source = "OFFICERS_API"
+                        )
+                        if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
+                            list.add(contact)
+                        }
                     }
                 }
-                list
-            } else {
-                null
+            } catch (e: Exception) {
+                Log.w("PoliceRepository", "Failed fetching officers contact-list", e)
             }
+
+            // 2. Fetch station contacts list
+            try {
+                val url2 = URL("http://apps.police.lk:45565/station-contacts/list")
+                val conn2 = url2.openConnection() as HttpURLConnection
+                conn2.connectTimeout = 6000
+                conn2.readTimeout = 6000
+                conn2.requestMethod = "GET"
+                if (conn2.responseCode == 200) {
+                    val resp2 = conn2.inputStream.bufferedReader().use { it.readText() }
+                    val arr2 = JSONArray(resp2)
+                    for (i in 0 until arr2.length()) {
+                        val obj = arr2.getJSONObject(i)
+                        val contact = PoliceContact(
+                            designation = obj.optString("designation", "Station Contact"),
+                            rank = obj.optString("rank", ""),
+                            name = obj.optString("name", ""),
+                            officeNo = obj.optString("genaral_number", obj.optString("officeNo", "")),
+                            officeNo2 = "",
+                            mobileNo = obj.optString("official_mobile_no", obj.optString("mobileNo", "")),
+                            fax = obj.optString("fax_no", obj.optString("fax", "")),
+                            email = obj.optString("email", ""),
+                            locationAddress = obj.optString("station", ""),
+                            source = "STATION_API"
+                        )
+                        if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
+                            list.add(contact)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("PoliceRepository", "Failed fetching station-contacts/list", e)
+            }
+
+            if (list.isNotEmpty()) list else null
         } catch (e: Exception) {
             e.printStackTrace()
             null

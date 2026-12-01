@@ -207,6 +207,16 @@ fun AdminBranchLoginScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    EmailPasswordAuthSection(
+                        isDarkCard = false,
+                        isLoadingExternal = isLoading,
+                        onLoadingChange = { isLoading = it },
+                        onErrorChange = { errorMessage = it },
+                        onAuthSuccess = onLoginSuccess
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     TextButton(onClick = onBack) {
                         Text("ප්‍රධාන පිවිසුම් තිරය වෙත යන්න (Back to Portal Chooser)")
                     }

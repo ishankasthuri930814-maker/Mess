@@ -224,6 +224,16 @@ fun OfficerLoginScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    EmailPasswordAuthSection(
+                        isDarkCard = false,
+                        isLoadingExternal = isLoading,
+                        onLoadingChange = { isLoading = it },
+                        onErrorChange = { errorMessage = it },
+                        onAuthSuccess = onLoginSuccess
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     TextButton(onClick = onBack) {
                         Text("ස්ථානාධිපති (OIC) පිවිසුම වෙත යන්න")
                     }
