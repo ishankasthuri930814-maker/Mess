@@ -1743,12 +1743,56 @@ class PoliceRepository(
         try {
             val list = mutableListOf<PoliceContact>()
 
-            // 1. Fetch officers contact list
+            // 1. Fetch Google Sheet contacts
+            try {
+                val urlString = "https://sheets.googleapis.com/v4/spreadsheets/1tMu-Wpwht7dH0NF4YSfiWjlttS_WOsgrbfJ3_zsJYd0/values/Sheet1!A1:Z1000?key=AIzaSyC6wDD_qFJmgK3tQICKrmgh6IgtWUbI0ps"
+                val connection = URL(urlString).openConnection() as HttpURLConnection
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
+                connection.requestMethod = "GET"
+
+                if (connection.responseCode == 200) {
+                    val response = connection.inputStream.bufferedReader().use { it.readText() }
+                    val root = JSONObject(response)
+                    val values = root.optJSONArray("values")
+                    if (values != null) {
+                        for (i in 1 until values.length()) {
+                            val row = values.getJSONArray(i)
+                            fun col(idx: Int): String = if (idx < row.length()) row.optString(idx, "").trim() else ""
+                            val contact = PoliceContact(
+                                designation = col(0),
+                                rank = col(1),
+                                name = col(2),
+                                officeNo = col(3),
+                                officeNo2 = col(4),
+                                mobileNo = col(5),
+                                officeNo3 = col(6),
+                                fax = col(7),
+                                email = col(8),
+                                oicTraffic = col(9),
+                                oicCrime = col(10),
+                                oicVice = col(11),
+                                oicCommunity = col(12),
+                                locationGeo = col(13),
+                                locationAddress = col(14),
+                                source = "SHEET"
+                            )
+                            if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
+                                list.add(contact)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("PoliceRepository", "Failed fetching Google Sheet contacts", e)
+            }
+
+            // 2. Fetch officers contact list
             try {
                 val url1 = URL("http://apps.police.lk:45565/officers/contact-list")
                 val conn1 = url1.openConnection() as HttpURLConnection
-                conn1.connectTimeout = 6000
-                conn1.readTimeout = 6000
+                conn1.connectTimeout = 4000
+                conn1.readTimeout = 4000
                 conn1.requestMethod = "GET"
                 if (conn1.responseCode == 200) {
                     val resp1 = conn1.inputStream.bufferedReader().use { it.readText() }
@@ -1777,12 +1821,12 @@ class PoliceRepository(
                 Log.w("PoliceRepository", "Failed fetching officers contact-list", e)
             }
 
-            // 2. Fetch station contacts list
+            // 3. Fetch station contacts list
             try {
                 val url2 = URL("http://apps.police.lk:45565/station-contacts/list")
                 val conn2 = url2.openConnection() as HttpURLConnection
-                conn2.connectTimeout = 6000
-                conn2.readTimeout = 6000
+                conn2.connectTimeout = 4000
+                conn2.readTimeout = 4000
                 conn2.requestMethod = "GET"
                 if (conn2.responseCode == 200) {
                     val resp2 = conn2.inputStream.bufferedReader().use { it.readText() }
