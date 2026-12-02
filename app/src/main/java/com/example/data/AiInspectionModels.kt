@@ -71,8 +71,11 @@ data class FieldInspectionRecord(
     val capturedPhotoBase64: String = "",
     val extractedIdNumber: String = "",
     val extractedName: String = "",
+    val extractedAddress: String = "",
     val extractedVehicleNumber: String = "",
+    val vehicleTypeModel: String = "",
     val aiDetailsSummary: String = "",
+    val databaseMatchSummary: String = "",
     val bestMatchWarrantId: String = "",
     val bestMatchTitle: String = "",
     val bestMatchPercentage: Int = 0,
@@ -121,16 +124,32 @@ data class WarrantMatchCandidateResult(
     val reason: String
 )
 
+data class DatabaseMatchItem(
+    val sourceType: String, // "STATION_VEHICLE", "BULLETIN", "OFFICER", "DUTY_LOG", "RUNNING_CHART"
+    val title: String,
+    val subtitle: String,
+    val badgeLabel: String,
+    val photoBase64: String = "",
+    val isAlert: Boolean = false
+)
+
 data class FieldAnalysisUiResult(
     val subjectType: String = "ID_OR_PERSON", // "ID_CARD", "PERSON", "VEHICLE"
     val extractedIdNumber: String = "",
     val extractedName: String = "",
+    val extractedAddress: String = "",
+    val extractedAdditionalIdInfo: String = "",
     val extractedVehicleNumber: String = "",
+    val vehicleCategory: String = "",
+    val vehicleMakeModel: String = "",
+    val vehicleColor: String = "",
     val vehicleDetails: String = "",
     val visualDescription: String = "",
     val realTimeDetailsSummary: String = "",
     val riskIndicators: String = "",
     val matches: List<WarrantMatchCandidateResult> = emptyList(),
+    val databaseMatches: List<DatabaseMatchItem> = emptyList(),
+    val databaseMatchSummary: String = "",
     val bestMatchPercentage: Int = 0,
     val isWanted: Boolean = false,
     val savedInspectionId: String = ""

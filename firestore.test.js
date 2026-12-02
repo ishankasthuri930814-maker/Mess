@@ -1562,8 +1562,11 @@ test("Warrants/Wanted (30d), Field Inspections, Saved Duty Locations, and Statio
       capturedPhotoBase64: "xyz",
       extractedIdNumber: "",
       extractedName: "",
+      extractedAddress: "No 12, Galle Road, Colombo 03",
       extractedVehicleNumber: "WP-CAB-9988",
+      vehicleTypeModel: "Scooter - Yellow/Black",
       aiDetailsSummary: "Matched white van",
+      databaseMatchSummary: "Matched station vehicle registry & warrant w1",
       bestMatchWarrantId: "w1",
       bestMatchTitle: "Wanted Van",
       bestMatchPercentage: 88,
@@ -1571,6 +1574,19 @@ test("Warrants/Wanted (30d), Field Inspections, Saved Duty Locations, and Statio
       matchReason: "Plate matched",
       lat: 6.9271,
       lng: 79.8612,
+      createdAtMs: now - 1000,
+      expiresAtMs: now + thirtyDaysMs,
+      createdAt: pastTs
+    })
+  );
+  await assertFails(
+    pcColDb.collection("field_inspections").doc("fi_bad_addr").set({
+      oicStationCode: "OIC-COL-1001",
+      officerUid: "pc_col",
+      inspectionType: "ID_OR_PERSON",
+      extractedAddress: "A".repeat(301),
+      bestMatchPercentage: 10,
+      isWantedMatch: false,
       createdAtMs: now - 1000,
       expiresAtMs: now + thirtyDaysMs,
       createdAt: pastTs

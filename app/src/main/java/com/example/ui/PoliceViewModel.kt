@@ -5220,11 +5220,24 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 val result = PoliceAiAnalyzer.analyzeFieldInspectionAndMatch(
                     capturedBitmap = bmp,
                     modeHint = modeHint,
-                    activeWarrants = warrants
+                    activeWarrants = warrants,
+                    stationBulletins = stationBulletins.value,
+                    stationVehicles = stationVehicles.value,
+                    stationVehiclePhotos = stationVehiclePhotos.value,
+                    stationUsers = stationAllUsers.value,
+                    dutyRecords = allDutyRecords.value,
+                    runningCharts = allRunningChartRecords.value,
+                    currentStationCode = user.oicStationCode.orEmpty()
                 )
 
                 val topMatch = result.matches.firstOrNull()
                 val myLoc = _myCurrentLocation.value
+                val vehicleTypeCombined = listOfNotNull(
+                    result.vehicleCategory.takeIf { it.isNotBlank() },
+                    result.vehicleMakeModel.takeIf { it.isNotBlank() },
+                    result.vehicleColor.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+
                 val inspection = FieldInspectionRecord(
                     oicStationCode = user.oicStationCode?.trim()?.uppercase().orEmpty(),
                     officerUid = user.uid,
@@ -5235,13 +5248,18 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     capturedPhotoBase64 = compactB64,
                     extractedIdNumber = result.extractedIdNumber,
                     extractedName = result.extractedName,
+                    extractedAddress = result.extractedAddress,
                     extractedVehicleNumber = result.extractedVehicleNumber,
+                    vehicleTypeModel = vehicleTypeCombined,
                     aiDetailsSummary = listOfNotNull(
                         result.realTimeDetailsSummary.takeIf { it.isNotBlank() },
+                        result.extractedAddress.takeIf { it.isNotBlank() }?.let { "ලිපිනය: $it" },
+                        result.extractedAdditionalIdInfo.takeIf { it.isNotBlank() },
                         result.vehicleDetails.takeIf { it.isNotBlank() },
                         result.visualDescription.takeIf { it.isNotBlank() },
                         result.riskIndicators.takeIf { it.isNotBlank() }?.let { "⚠️ $it" }
                     ).joinToString("\n"),
+                    databaseMatchSummary = result.databaseMatchSummary,
                     bestMatchWarrantId = topMatch?.warrant?.id.orEmpty(),
                     bestMatchTitle = topMatch?.warrant?.let { it.targetName.ifBlank { it.title } }.orEmpty(),
                     bestMatchPercentage = result.bestMatchPercentage,
@@ -5261,12 +5279,25 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                     _userMessage.emit("සජීවී AI පරීක්ෂාව සම්පූර්ණයි (${enriched.bestMatchPercentage}% ගැළපුම)")
                 }
                 onCompleted(enriched)
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                _fieldAnalysisLoading.value = false
+                val msg = "AI විශ්ලේෂණ කාලය ඉකුත් විය (60s). කරුණාකර අන්තර්ජාල සබඳතාව පරීක්ෂා කර නැවත උත්සාහ කරන්න."
+                Log.e("PoliceViewModel", "Field inspection timed out", e)
+                _fieldAnalysisError.value = msg
+                onError(msg)
             } catch (e: CancellationException) {
                 _fieldAnalysisLoading.value = false
                 throw e
             } catch (e: Exception) {
                 _fieldAnalysisLoading.value = false
-                val msg = e.localizedMessage ?: "AI විශ්ලේෂණය අසාර්ථක විය."
+                Log.e("PoliceViewModel", "Field inspection AI error", e)
+                val rawMsg = e.localizedMessage.orEmpty()
+                val msg = when {
+                    rawMsg.contains("App Check", ignoreCase = true) ->
+                        "Firebase App Check සත්‍යාපන දෝෂය: $rawMsg (කරුණාකර යාවත්කාලීන කළ APK ස්ථාපනය කර අන්තර්ජාල සබඳතාව සක්‍රීය කරන්න)"
+                    rawMsg.isNotBlank() -> rawMsg
+                    else -> "AI විශ්ලේෂණය අසාර්ථක විය."
+                }
                 _fieldAnalysisError.value = msg
                 onError(msg)
             }

@@ -4,12 +4,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import com.example.data.AppUser
+import com.example.data.DatabaseMatchItem
+import com.example.data.DutyRecord
 import com.example.data.FieldAnalysisUiResult
+import com.example.data.RunningChartRecord
+import com.example.data.StationBulletin
+import com.example.data.StationVehiclePhoto
 import com.example.data.WarrantMatchCandidateResult
 import com.example.data.WarrantWantedRecord
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
@@ -39,9 +44,9 @@ object PoliceAiAnalyzer {
         Schema.obj(
             properties = mapOf(
                 "extractedName" to Schema.string("Full name of suspect, wanted person, or owner if found"),
-                "extractedIdNumber" to Schema.string("Normalized NIC, Passport, or ID number if visible or mentioned"),
+                "extractedIdNumber" to Schema.string("Normalized NIC, Passport, or Driving License number if visible or mentioned"),
                 "extractedVehicleNumber" to Schema.string("Vehicle registration plate if visible or mentioned"),
-                "visualTraits" to Schema.string("Distinguishing facial, clothing, build, scar, or vehicle traits"),
+                "visualTraits" to Schema.string("Distinguishing facial, address, clothing, build, scar, or vehicle type/make/model/color traits"),
                 "conciseSummary" to Schema.string("Concise bilingual Sinhala/English police summary")
             ),
             optionalProperties = listOf("extractedIdNumber", "extractedVehicleNumber")
@@ -52,13 +57,30 @@ object PoliceAiAnalyzer {
         Schema.obj(
             properties = mapOf(
                 "subjectType" to Schema.string("ID_CARD, PERSON, or VEHICLE"),
-                "idNumber" to Schema.string("Extracted NIC/ID/License number or empty string"),
-                "fullName" to Schema.string("Extracted full name or empty string"),
-                "vehicleNumber" to Schema.string("Extracted vehicle registration plate number or empty string"),
-                "vehicleDetails" to Schema.string("Vehicle color, make, model, body type or visible labels"),
-                "visualDescription" to Schema.string("Appearance details of person, photo, or vehicle"),
-                "realTimeDetailsSummary" to Schema.string("Clear real-time Sinhala & English inspection summary of all observed details"),
-                "riskIndicators" to Schema.string("Any tampered document, suspicious plate, or notable risk cues")
+                "idNumber" to Schema.string("Extracted NIC, Driving License, or Passport number, or empty string if none"),
+                "fullName" to Schema.string("Extracted full name of person or ID holder, or empty string if none"),
+                "address" to Schema.string("Extracted full residential/registered address from ID card/document, or empty string if none"),
+                "additionalIdInfo" to Schema.string("DOB, gender, issue/expiry date, license classes, or other ID card details if visible"),
+                "vehicleNumber" to Schema.string("Exact vehicle license plate number (e.g., WP CAB-1234) or empty string if no plate is visible"),
+                "vehicleCategory" to Schema.string("Vehicle type e.g. Scooter, Motorcycle, Car, Van, Three-Wheeler, SUV, Lorry, Bus, or empty string if not a vehicle"),
+                "vehicleMakeModel" to Schema.string("Inferred vehicle make and model e.g. Honda Dio, Bajaj Pulsar, Toyota Axio, or empty string if not a vehicle"),
+                "vehicleColor" to Schema.string("Observed primary and secondary vehicle color e.g. Yellow & Black, or empty string if not a vehicle"),
+                "vehicleDetails" to Schema.string("Detailed vehicle exterior cues, body shape, headlight/grille, stickers, condition, or plate visibility note"),
+                "visualDescription" to Schema.string("Appearance details of person, portrait photo, document layout, or vehicle"),
+                "realTimeDetailsSummary" to Schema.string("Comprehensive real-time Sinhala & English inspection summary listing all read ID fields or what vehicle this is"),
+                "riskIndicators" to Schema.string("Suspicious cues, obscured plate, tampered text, or empty string if none")
+            ),
+            optionalProperties = listOf(
+                "idNumber",
+                "fullName",
+                "address",
+                "additionalIdInfo",
+                "vehicleNumber",
+                "vehicleCategory",
+                "vehicleMakeModel",
+                "vehicleColor",
+                "vehicleDetails",
+                "riskIndicators"
             )
         )
     }
@@ -79,16 +101,38 @@ object PoliceAiAnalyzer {
         )
     }
 
-    private fun modelForSchema(schema: Schema) = Firebase.ai(
-        backend = GenerativeBackend.googleAI()
-    ).generativeModel(
-        modelName = MODEL_NAME,
-        generationConfig = generationConfig {
-            temperature = 0.15f
-            responseMimeType = "application/json"
-            responseSchema = schema
-        }
-    )
+    private val warrantExtractionModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                temperature = 0.15f
+                responseMimeType = "application/json"
+                responseSchema = warrantExtractionSchema
+            }
+        )
+    }
+
+    private val fieldExtractionModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                temperature = 0.15f
+                responseMimeType = "application/json"
+                responseSchema = fieldExtractionSchema
+            }
+        )
+    }
+
+    private val warrantMatchModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                temperature = 0.15f
+                responseMimeType = "application/json"
+                responseSchema = warrantMatchSchema
+            }
+        )
+    }
 
     suspend fun analyzeWarrantOrWantedEntry(
         title: String,
@@ -98,7 +142,6 @@ object PoliceAiAnalyzer {
         plateHint: String,
         bitmap: Bitmap?
     ): WarrantEntryAiExtraction = withContext(Dispatchers.Default) {
-        val model = modelForSchema(warrantExtractionSchema)
         val prompt = """
             You are assisting Sri Lanka Police intelligence analysts.
             Analyze the provided warrant / wanted notice text and optional attached image (ID card, suspect portrait, or vehicle).
@@ -112,12 +155,12 @@ object PoliceAiAnalyzer {
             - extractedName: person/suspect name if visible or stated.
             - extractedIdNumber: Sri Lankan NIC (9 digits+V/X or 12 digits) or Passport/DL number if visible or stated.
             - extractedVehicleNumber: registration plate like WP-CAB-1234 if visible or stated.
-            - visualTraits: face shape, hair, beard, glasses, clothing, marks, or vehicle make/color/distinctive markings.
+            - visualTraits: face shape, hair, beard, glasses, address if on ID, clothing, marks, OR vehicle type, make/model, color, distinctive features.
             - conciseSummary: 1-2 short factual lines in Sinhala + English summarizing identifying features.
         """.trimIndent()
 
         val response = withTimeout(60_000L) {
-            model.generateContent(
+            warrantExtractionModel.generateContent(
                 content {
                     if (bitmap != null) {
                         image(scaleBitmapMax(bitmap, 1024))
@@ -140,23 +183,47 @@ object PoliceAiAnalyzer {
     suspend fun analyzeFieldInspectionAndMatch(
         capturedBitmap: Bitmap,
         modeHint: String, // "ID_OR_PERSON" or "VEHICLE"
-        activeWarrants: List<WarrantWantedRecord>
+        activeWarrants: List<WarrantWantedRecord>,
+        stationBulletins: List<StationBulletin> = emptyList(),
+        stationVehicles: List<String> = emptyList(),
+        stationVehiclePhotos: List<StationVehiclePhoto> = emptyList(),
+        stationUsers: List<AppUser> = emptyList(),
+        dutyRecords: List<DutyRecord> = emptyList(),
+        runningCharts: List<RunningChartRecord> = emptyList(),
+        currentStationCode: String = ""
     ): FieldAnalysisUiResult = withContext(Dispatchers.Default) {
         val scaledCaptured = scaleBitmapMax(capturedBitmap, 1024)
-        val extractionModel = modelForSchema(fieldExtractionSchema)
 
         val extractPrompt = """
             You are assisting a Sri Lanka Police officer conducting a real-time field inspection.
             Inspection Mode Hint: $modeHint
-            Carefully inspect the uploaded/captured photo and extract ALL readable and observable real-time details.
-            - If it is an ID card / National Identity Card (NIC) / Driving License: extract exact ID number, full name, date/notes, and check for visible photo/text.
-            - If it is a person: describe estimated age range, facial features, hair, beard/mustache, glasses, clothing, scars/marks.
-            - If it is a vehicle: extract exact license plate number (e.g., WP CAB-1234), vehicle type, make/model, color, and distinguishing damage/stickers.
-            Provide 'realTimeDetailsSummary' clearly in Sinhala with key English identifiers so the officer on duty can read everything immediately.
+            Carefully inspect the uploaded/captured photo and extract ALL readable and observable real-time details in Sinhala and English.
+
+            1) If it is an ID card (Sri Lankan National Identity Card / NIC, Driving License, Passport, or Official ID) or document:
+               - idNumber: Exact NIC (e.g. 199312345678 or 931234567V), Driving License, or ID number visible on the card.
+               - fullName: Exact full name printed on the card (translate/transliterate Sinhala/Tamil name if helpful alongside original).
+               - address: Exact full residential/permanent address printed on the card (front or back), if visible.
+               - additionalIdInfo: Date of birth, gender, issue/expiry date, license categories, or other printed lines.
+               - subjectType: "ID_CARD".
+
+            2) If it is a person portrait or suspect photo:
+               - visualDescription: Estimated age, gender, face structure, hair, beard/mustache, glasses, clothing, marks.
+               - subjectType: "PERSON".
+
+            3) If it is a vehicle (even from a front, side, rear, or partial angle):
+               - vehicleNumber: Exact license plate characters if clearly readable; return "" if no plate is visible or angle hides it (NEVER guess a fake plate).
+               - vehicleCategory: Exact vehicle category in Sinhala & English (e.g. "Scooter (ස්කූටරය)", "Motorcycle (යතුරුපැදිය)", "Three-Wheeler (ත්‍රිරෝද රථය)", "Car (මෝටර් රථය)", "Van (වෑන් රථය)", "SUV / Jeep", "Lorry / Truck", "Bus").
+               - vehicleMakeModel: Identify the most likely Make & Model based on headlight shape, front fairing, grille, logo, body lines (e.g. "Honda Dio", "Yamaha Ray ZR", "TVS NTorq", "Bajaj Pulsar", "Toyota Axio", "Suzuki WagonR"). State confidence clearly if partial view.
+               - vehicleColor: Primary and accent colors (e.g. "Yellow & Black (කහ සහ කළු)").
+               - vehicleDetails: Specific visual observations (body condition, fairing/headlight design, mirrors, stickers, scratches, and whether the number plate is visible or not in this angle).
+               - subjectType: "VEHICLE".
+
+            - realTimeDetailsSummary: Provide a rich, factual Sinhala + English summary of ALL extracted information so the officer on duty immediately sees who/what is in the photo.
+            - riskIndicators: Note if plate is missing/hidden, ID text is blurry/tampered, or any anomaly exists (or "" if normal).
         """.trimIndent()
 
         val extractResp = withTimeout(60_000L) {
-            extractionModel.generateContent(
+            fieldExtractionModel.generateContent(
                 content {
                     image(scaledCaptured)
                     text(extractPrompt)
@@ -168,11 +235,39 @@ object PoliceAiAnalyzer {
         val subjectType = exObj.optString("subjectType", modeHint).trim().ifBlank { modeHint }
         val exId = normalizeId(exObj.optString("idNumber", ""))
         val exName = exObj.optString("fullName", "").trim()
-        val exPlate = normalizePlate(exObj.optString("vehicleNumber", ""))
+        val exAddress = exObj.optString("address", "").trim()
+        val exAddIdInfo = exObj.optString("additionalIdInfo", "").trim()
+        val exPlateRaw = exObj.optString("vehicleNumber", "").trim()
+        val exPlate = if (exPlateRaw.equals("NOT_VISIBLE", ignoreCase = true)) "" else normalizePlate(exPlateRaw)
+        val vehCategory = exObj.optString("vehicleCategory", "").trim()
+        val vehMakeModel = exObj.optString("vehicleMakeModel", "").trim()
+        val vehColor = exObj.optString("vehicleColor", "").trim()
         val vehicleDetails = exObj.optString("vehicleDetails", "").trim()
         val visualDesc = exObj.optString("visualDescription", "").trim()
         val summary = exObj.optString("realTimeDetailsSummary", "").trim()
         val risk = exObj.optString("riskIndicators", "").trim()
+
+        // Cross-check ALL non-warrant database tables (Station Fleet, Bulletins, Officers, Duty Logs, Running Charts)
+        val dbMatches = buildDatabaseMatches(
+            exId = exId,
+            exName = exName,
+            exAddress = exAddress,
+            exPlate = exPlate,
+            vehMakeModel = vehMakeModel,
+            vehColor = vehColor,
+            stationBulletins = stationBulletins,
+            stationVehicles = stationVehicles,
+            stationVehiclePhotos = stationVehiclePhotos,
+            stationUsers = stationUsers,
+            dutyRecords = dutyRecords,
+            runningCharts = runningCharts,
+            currentStationCode = currentStationCode
+        )
+        val dbMatchSummary = if (dbMatches.isEmpty()) {
+            "ස්ථාන දත්ත පද්ධතියේ වාහන / නිලධාරී / නිවේදන සමඟ සෘජු ගැළපීමක් නොමැත."
+        } else {
+            dbMatches.take(3).joinToString(" | ") { "${it.badgeLabel}: ${it.title}" }
+        }
 
         val now = System.currentTimeMillis()
         val validCandidates = activeWarrants.filter { it.status == "ACTIVE" && !it.isExpired(now) }
@@ -181,20 +276,28 @@ object PoliceAiAnalyzer {
                 subjectType = subjectType,
                 extractedIdNumber = exId,
                 extractedName = exName,
+                extractedAddress = exAddress,
+                extractedAdditionalIdInfo = exAddIdInfo,
                 extractedVehicleNumber = exPlate,
+                vehicleCategory = vehCategory,
+                vehicleMakeModel = vehMakeModel,
+                vehicleColor = vehColor,
                 vehicleDetails = vehicleDetails,
                 visualDescription = visualDesc,
                 realTimeDetailsSummary = summary,
                 riskIndicators = risk,
                 matches = emptyList(),
+                databaseMatches = dbMatches,
+                databaseMatchSummary = dbMatchSummary,
                 bestMatchPercentage = 0,
                 isWanted = false
             )
         }
 
+        val combinedVisualContext = "$visualDesc $vehCategory $vehMakeModel $vehColor $vehicleDetails $exAddress $summary"
         // Deterministic pre-scoring across all active warrants
         val heuristicScored = validCandidates.map { record ->
-            record to computeDeterministicScore(exId, exName, exPlate, "$visualDesc $vehicleDetails $summary", record)
+            record to computeDeterministicScore(exId, exName, exAddress, exPlate, combinedVisualContext, record)
         }.sortedByDescending { it.second.first }
 
         // Select top candidates for deep multimodal Gemini verification (max 6 candidates with images/descriptions)
@@ -202,7 +305,6 @@ object PoliceAiAnalyzer {
         val aiScores = mutableMapOf<String, Pair<Int, String>>()
 
         try {
-            val matchModel = modelForSchema(warrantMatchSchema)
             val candidateSummaries = StringBuilder()
             val candidateBitmaps = mutableListOf<Pair<String, Bitmap>>()
 
@@ -227,7 +329,7 @@ object PoliceAiAnalyzer {
             }
 
             val matchResp = withTimeout(60_000L) {
-                matchModel.generateContent(
+                warrantMatchModel.generateContent(
                     content {
                         text("FIELD CAPTURED PHOTO (Subject under inspection):")
                         image(scaledCaptured)
@@ -237,7 +339,11 @@ object PoliceAiAnalyzer {
                             subjectType=$subjectType
                             idNumber=$exId
                             fullName=$exName
+                            address=$exAddress
                             vehicleNumber=$exPlate
+                            vehicleCategory=$vehCategory
+                            vehicleMakeModel=$vehMakeModel
+                            vehicleColor=$vehColor
                             vehicleDetails=$vehicleDetails
                             visualDescription=$visualDesc
 
@@ -255,9 +361,9 @@ object PoliceAiAnalyzer {
                             $candidateSummaries
 
                             Instructions:
-                            - Score each candidate warrantId from 0 to 100 based on NIC/ID exact or partial match, name similarity, vehicle plate match, and visual facial/vehicle similarity.
+                            - Score each candidate warrantId from 0 to 100 based on NIC/ID exact or partial match, name/address similarity, vehicle plate match, and visual facial/vehicle make/model/color similarity.
                             - Exact NIC/ID or exact Vehicle Plate match should score 88-99.
-                            - Same person visually or strong multi-trait alignment + matching name should score 76-95.
+                            - Same person visually or strong vehicle model+color+trait alignment + matching name/address should score 76-95.
                             - Unrelated people/IDs/vehicles MUST score below 40.
                             - Return an entry for each candidate warrantId with a concise Sinhala/English reason.
                             """.trimIndent()
@@ -284,11 +390,10 @@ object PoliceAiAnalyzer {
         }
 
         val combinedResults = validCandidates.map { record ->
-            val (detScore, detReason) = computeDeterministicScore(exId, exName, exPlate, "$visualDesc $vehicleDetails $summary", record)
+            val (detScore, detReason) = computeDeterministicScore(exId, exName, exAddress, exPlate, combinedVisualContext, record)
             val aiPair = aiScores[record.id]
             val finalPct = when {
                 aiPair != null -> {
-                    // Preserve high confidence exact ID/plate hit while trusting multimodal vision comparisons
                     if (detScore >= 90) max(detScore, aiPair.first) else ((aiPair.first * 0.78) + (detScore * 0.22)).roundToInt()
                 }
                 else -> detScore
@@ -314,20 +419,190 @@ object PoliceAiAnalyzer {
             subjectType = subjectType,
             extractedIdNumber = exId,
             extractedName = exName,
+            extractedAddress = exAddress,
+            extractedAdditionalIdInfo = exAddIdInfo,
             extractedVehicleNumber = exPlate,
+            vehicleCategory = vehCategory,
+            vehicleMakeModel = vehMakeModel,
+            vehicleColor = vehColor,
             vehicleDetails = vehicleDetails,
             visualDescription = visualDesc,
             realTimeDetailsSummary = summary,
             riskIndicators = risk,
             matches = combinedResults.take(5),
+            databaseMatches = dbMatches,
+            databaseMatchSummary = dbMatchSummary,
             bestMatchPercentage = bestPct,
             isWanted = bestPct > 75
         )
     }
 
+    private fun buildDatabaseMatches(
+        exId: String,
+        exName: String,
+        exAddress: String,
+        exPlate: String,
+        vehMakeModel: String,
+        vehColor: String,
+        stationBulletins: List<StationBulletin>,
+        stationVehicles: List<String>,
+        stationVehiclePhotos: List<StationVehiclePhoto>,
+        stationUsers: List<AppUser>,
+        dutyRecords: List<DutyRecord>,
+        runningCharts: List<RunningChartRecord>,
+        currentStationCode: String
+    ): List<DatabaseMatchItem> {
+        val results = mutableListOf<DatabaseMatchItem>()
+        val queryName = exName.trim().lowercase()
+        val queryAddr = exAddress.trim().lowercase()
+
+        // 1. Station Fleet Vehicles (station_vehicles + photos)
+        if (exPlate.isNotBlank()) {
+            val photoMap = stationVehiclePhotos.associateBy { normalizePlate(it.vehicleNumber) }
+            val matchedStationVeh = stationVehicles.firstOrNull {
+                val np = normalizePlate(it)
+                np == exPlate || (exPlate.length >= 4 && (np.contains(exPlate) || exPlate.contains(np)))
+            }
+            val matchedPhoto = photoMap[exPlate] ?: stationVehiclePhotos.firstOrNull {
+                val np = normalizePlate(it.vehicleNumber)
+                exPlate.length >= 4 && (np.contains(exPlate) || exPlate.contains(np))
+            }
+            if (matchedStationVeh != null || matchedPhoto != null) {
+                val plateLabel = matchedStationVeh ?: matchedPhoto?.vehicleNumber.orEmpty()
+                val stCode = matchedPhoto?.oicStationCode?.ifBlank { currentStationCode } ?: currentStationCode
+                results.add(
+                    DatabaseMatchItem(
+                        sourceType = "STATION_VEHICLE",
+                        title = "පොලිස් ස්ථාන වාහනයකි ($plateLabel)",
+                        subtitle = "ස්ථානය: ${stCode.ifBlank { "Station Fleet" }} • ලියාපදිංචි රාජකාරි වාහන දත්ත සමඟ ගැළපේ",
+                        badgeLabel = "POLICE FLEET",
+                        photoBase64 = matchedPhoto?.photoBase64.orEmpty(),
+                        isAlert = false
+                    )
+                )
+            }
+        }
+
+        // 2. Station Bulletins (Warrants, Missing/Wanted, Traffic Orders)
+        stationBulletins.forEach { b ->
+            val blob = "${b.title} ${b.referenceNumber} ${b.description}".uppercase()
+            val normBlob = blob.replace(Regex("[^A-Z0-9]"), "")
+            var matchedReason = ""
+            if (exId.length >= 5 && normBlob.contains(exId)) {
+                matchedReason = "හැඳුනුම්පත් අංකය ($exId)"
+            } else if (exPlate.length >= 4 && normBlob.contains(exPlate)) {
+                matchedReason = "වාහන අංකය ($exPlate)"
+            } else if (queryName.length >= 4 && "${b.title} ${b.description}".lowercase().contains(queryName)) {
+                matchedReason = "නම ($exName)"
+            } else if (queryAddr.length >= 6) {
+                val addrTokens = queryAddr.split(Regex("[,\\s]+")).filter { it.length >= 4 }
+                val hitCount = addrTokens.count { "${b.title} ${b.description}".lowercase().contains(it) }
+                if (hitCount >= 2) matchedReason = "ලිපින තොරතුරු"
+            }
+            if (matchedReason.isNotBlank()) {
+                val isWantedBulletin = b.category in listOf(
+                    StationBulletin.CATEGORY_WARRANT,
+                    StationBulletin.CATEGORY_MISSING_WANTED
+                ) && b.warrantStatus != "EXECUTED"
+                results.add(
+                    DatabaseMatchItem(
+                        sourceType = "BULLETIN",
+                        title = b.title,
+                        subtitle = "${b.formatCategorySinhala()} • ගැළපුම: $matchedReason • Ref: ${b.referenceNumber.ifBlank { "-" }}",
+                        badgeLabel = if (isWantedBulletin) "BULLETIN ALERT" else "BULLETIN",
+                        isAlert = isWantedBulletin
+                    )
+                )
+            }
+        }
+
+        // 3. Registered Police Personnel (users)
+        if (queryName.length >= 3 || exId.length >= 4 || queryAddr.length >= 5) {
+            stationUsers.forEach { u ->
+                val uName = u.displayName.trim().lowercase()
+                val uBadge = normalizeId(u.badgeNumber)
+                val uAddr = u.address.trim().lowercase()
+                val nameMatch = queryName.length >= 4 && (uName == queryName || (uName.isNotBlank() && (uName.contains(queryName) || queryName.contains(uName))))
+                val badgeMatch = exId.length >= 4 && uBadge.isNotBlank() && exId == uBadge
+                val addrTokens = if (queryAddr.length >= 5 && uAddr.length >= 5) {
+                    queryAddr.split(Regex("[,\\s]+")).filter { it.length >= 4 }.count { uAddr.contains(it) }
+                } else 0
+                if (nameMatch || badgeMatch || addrTokens >= 2) {
+                    val cue = listOfNotNull(
+                        "නම".takeIf { nameMatch },
+                        "නිල අංකය".takeIf { badgeMatch },
+                        "ලිපිනය".takeIf { addrTokens >= 2 }
+                    ).joinToString(" + ")
+                    results.add(
+                        DatabaseMatchItem(
+                            sourceType = "OFFICER",
+                            title = "${u.rank.ifBlank { u.role }} ${u.displayName}",
+                            subtitle = "ස්ථාන නිලධාරී දත්ත ගැළපේ ($cue) • ${u.badgeNumber} • ${u.phoneNumber}",
+                            badgeLabel = "STATION OFFICER",
+                            photoBase64 = u.profilePhotoBase64,
+                            isAlert = false
+                        )
+                    )
+                }
+            }
+        }
+
+        // 4. Running Charts & Duty Records by Vehicle Plate
+        if (exPlate.length >= 4) {
+            val latestChart = runningCharts.firstOrNull {
+                val np = normalizePlate(it.vehicleNumber)
+                np == exPlate || np.contains(exPlate) || exPlate.contains(np)
+            }
+            if (latestChart != null) {
+                results.add(
+                    DatabaseMatchItem(
+                        sourceType = "RUNNING_CHART",
+                        title = "Running Chart: ${latestChart.vehicleNumber}",
+                        subtitle = "අවසන් දිනය: ${latestChart.date} • දුර: ${latestChart.distanceKm} km • ඉතිරි ඉන්ධන: ${latestChart.remainingFuel}L",
+                        badgeLabel = "RUNNING CHART",
+                        isAlert = false
+                    )
+                )
+            }
+            val latestDuty = dutyRecords.firstOrNull {
+                val np = normalizePlate(it.vehicleNumber)
+                np.isNotBlank() && (np == exPlate || np.contains(exPlate) || exPlate.contains(np))
+            }
+            if (latestDuty != null) {
+                results.add(
+                    DatabaseMatchItem(
+                        sourceType = "DUTY_LOG",
+                        title = "රාජකාරි වාර්තාව: ${latestDuty.vehicleNumber}",
+                        subtitle = "${latestDuty.dutyNature} • IB: ${latestDuty.ibPage}/${latestDuty.ibParagraph} • ${DateTimeUtils.formatFullDateTime(latestDuty.timestamp)}",
+                        badgeLabel = "DUTY LOG",
+                        isAlert = false
+                    )
+                )
+            }
+        }
+
+        // 5. Helpful summary cue if vehicle has make/model/color and station has fleet photos for comparison
+        if (exPlate.isBlank() && (vehMakeModel.isNotBlank() || vehColor.isNotBlank()) && stationVehicles.isNotEmpty()) {
+            val stationHint = currentStationCode.ifBlank { "ස්ථාන" }
+            val registeredList = stationVehicles.take(5).joinToString(", ")
+            results.add(
+                DatabaseMatchItem(
+                    sourceType = "FLEET_NOTE",
+                    title = "වාහන අංක තහඩුව ඡායාරූපයේ නොපෙනේ",
+                    subtitle = "$stationHint ලියාපදිංචි වාහන (${stationVehicles.size}: $registeredList) හා වරෙන්තු සමඟ පූර්ණ සැසඳීම සඳහා අංක තහඩුව පෙනෙන ඡායාරූපයක් ගන්න.",
+                    badgeLabel = "PLATE NEEDED",
+                    isAlert = false
+                )
+            )
+        }
+
+        return results.distinctBy { "${it.sourceType}:${it.title}" }
+    }
+
     private fun computeDeterministicScore(
         exId: String,
         exName: String,
+        exAddress: String,
         exPlate: String,
         exVisual: String,
         record: WarrantWantedRecord
@@ -336,6 +611,8 @@ object PoliceAiAnalyzer {
         val recPlate = normalizePlate(record.vehicleNumber)
         val recName = record.targetName.ifBlank { record.title }.trim().lowercase()
         val queryName = exName.trim().lowercase()
+        val queryAddress = exAddress.trim().lowercase()
+        val recTextBlob = "${record.description} ${record.aiExtractedSummary} ${record.aiVisualTraits}".lowercase()
 
         var best = 0
         val reasons = mutableListOf<String>()
@@ -377,12 +654,23 @@ object PoliceAiAnalyzer {
             }
         }
 
-        // Minor boost if visual/text tokens overlap
-        if (best in 1..74 && exVisual.isNotBlank() && record.aiVisualTraits.isNotBlank()) {
+        if (queryAddress.length >= 6 && recTextBlob.isNotBlank()) {
+            val addrTokens = queryAddress.split(Regex("[,\\s/]+")).filter { it.length >= 4 }.toSet()
+            val addrHits = addrTokens.count { recTextBlob.contains(it) }
+            if (addrHits >= 2) {
+                best = max(best, 65 + (addrHits * 5).coerceAtMost(20))
+                reasons.add("ලිපින තොරතුරු ගැළපේ")
+            }
+        }
+
+        // Boost if visual/model/color tokens overlap
+        if (best in 0..74 && exVisual.isNotBlank() && recTextBlob.isNotBlank()) {
             val v1 = exVisual.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
-            val v2 = record.aiVisualTraits.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
-            if (v1.intersect(v2).size >= 3) {
-                best = (best + 8).coerceAtMost(82)
+            val v2 = recTextBlob.split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
+            val overlapCount = v1.intersect(v2).size
+            if (overlapCount >= 3) {
+                best = max(best + 10, 48 + (overlapCount * 4).coerceAtMost(32))
+                reasons.add("වාහන / දෘශ්‍ය ලක්ෂණ ගැළපේ")
             }
         }
 

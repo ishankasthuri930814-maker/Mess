@@ -898,8 +898,11 @@ service cloud.firestore {
              (!('capturedPhotoBase64' in data) || (data.capturedPhotoBase64 is string && data.capturedPhotoBase64.size() <= 350000)) &&
              (!('extractedIdNumber' in data) || (data.extractedIdNumber is string && data.extractedIdNumber.size() <= 32)) &&
              (!('extractedName' in data) || (data.extractedName is string && data.extractedName.size() <= 120)) &&
+             (!('extractedAddress' in data) || (data.extractedAddress is string && data.extractedAddress.size() <= 300)) &&
              (!('extractedVehicleNumber' in data) || (data.extractedVehicleNumber is string && data.extractedVehicleNumber.size() <= 32)) &&
+             (!('vehicleTypeModel' in data) || (data.vehicleTypeModel is string && data.vehicleTypeModel.size() <= 160)) &&
              (!('aiDetailsSummary' in data) || (data.aiDetailsSummary is string && data.aiDetailsSummary.size() <= 1500)) &&
+             (!('databaseMatchSummary' in data) || (data.databaseMatchSummary is string && data.databaseMatchSummary.size() <= 500)) &&
              (!('bestMatchWarrantId' in data) || data.bestMatchWarrantId is string) &&
              (!('bestMatchTitle' in data) || (data.bestMatchTitle is string && data.bestMatchTitle.size() <= 160)) &&
              data.bestMatchPercentage is number && data.bestMatchPercentage >= 0 && data.bestMatchPercentage <= 100 &&
