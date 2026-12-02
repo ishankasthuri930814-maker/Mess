@@ -19,6 +19,7 @@ object NotificationWatermarkStore {
     const val BUCKET_BULLETIN = "bulletin"
     const val BUCKET_SOS = "sos"
     const val BUCKET_CALL = "call"
+    const val BUCKET_WANTED = "wanted"
 
     @Volatile var activeUid: String = ""
     @Volatile var isAppInForeground: Boolean = false

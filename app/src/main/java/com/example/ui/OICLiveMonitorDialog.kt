@@ -611,7 +611,7 @@ fun OICLiveMonitorDialog(
                                         items(filteredMembers, key = { "stage_${it.uid}" }) { officer ->
                                             val isDutyVisible = officer.isOnDuty && !officer.hideDutyStatus
                                             val hasAnyPerm = officer.hasCameraPermission || officer.hasMicPermission
-                                            val canLaunch = isDutyVisible && hasAnyPerm
+                                            val canLaunch = !officer.hideDutyStatus && hasAnyPerm
 
                                             Surface(
                                                 shape = RoundedCornerShape(14.dp),

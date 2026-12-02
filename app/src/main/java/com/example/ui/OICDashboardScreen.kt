@@ -91,9 +91,12 @@ import com.example.ui.theme.DutyOffOrange
 import com.example.ui.theme.PoliceNavyDark
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.ui.graphics.asImageBitmap
 import com.example.util.DateTimeUtils
 import com.example.util.DutyHoursCalculator
 import com.example.util.PhoneActionButtons
+import com.example.util.ProfilePhotoUtils
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -133,7 +136,28 @@ fun OICDashboardScreen(
     val dashboardListState = rememberLazyListState()
 
     val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
+    val stationVehiclePhotos by viewModel.stationVehiclePhotos.collectAsStateWithLifecycle()
+    val savedDutyLocations by viewModel.savedDutyLocations.collectAsStateWithLifecycle()
     var newStationVehicleInput by remember { mutableStateOf("") }
+    var pendingVehiclePhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var vehiclePendingPhotoUpload by remember { mutableStateOf<String?>(null) }
+    var viewedVehiclePhotoPair by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val newVehiclePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pendingVehiclePhotoUri = uri
+    }
+
+    val existingVehiclePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val targetVeh = vehiclePendingPhotoUpload
+        vehiclePendingPhotoUpload = null
+        if (uri != null && !targetVeh.isNullOrBlank()) {
+            viewModel.uploadStationVehiclePhoto(targetVeh, uri)
+        }
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var isDetailDialogOpen by remember { mutableStateOf(false) }
@@ -146,6 +170,8 @@ fun OICDashboardScreen(
     var isChatDialogOpen by remember { mutableStateOf(false) }
     var isBulletinDialogOpen by remember { mutableStateOf(false) }
     var isFieldToolkitOpen by remember { mutableStateOf(false) }
+    var isFieldAiInspectorOpen by remember { mutableStateOf(false) }
+    var isQuickCallDialogOpen by remember { mutableStateOf(false) }
     var memberToRemove by remember { mutableStateOf<AppUser?>(null) }
 
     val oicPhotoPicker = rememberLauncherForActivityResult(
@@ -293,7 +319,7 @@ fun OICDashboardScreen(
     }
     val liveMonitorReadyCount = remember(approvedOfficers, adminBranchMembers) {
         (approvedOfficers + adminBranchMembers).count {
-            it.isOnDuty && !it.hideDutyStatus && (it.hasCameraPermission || it.hasMicPermission)
+            !it.hideDutyStatus && (it.hasCameraPermission || it.hasMicPermission)
         }
     }
 
@@ -426,6 +452,16 @@ fun OICDashboardScreen(
                             imageVector = Icons.Default.Warning,
                             contentDescription = "Emergency SOS",
                             tint = Color(0xFFFCA5A5)
+                        )
+                    }
+                    IconButton(
+                        onClick = { isQuickCallDialogOpen = true },
+                        modifier = Modifier.testTag("oic_quick_call_top_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Call,
+                            contentDescription = "Station Call",
+                            tint = BadgeGold
                         )
                     }
                     IconButton(
@@ -935,6 +971,69 @@ fun OICDashboardScreen(
                 }
             }
 
+            // 3a-2. AI Real-Time Field Inspection Card for OIC
+            item(key = "oic_ai_inspector_card") {
+                Card(
+                    onClick = { isFieldAiInspectorOpen = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .testTag("oic_ai_inspector_btn"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                    border = BorderStroke(1.2.dp, Color(0xFF38BDF8).copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF38BDF8).copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AI ක්ෂේත්‍ර පරීක්ෂාව (ID / පුද්ගල / වාහන)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "සැක ID / වාහන ස්කෑන් කර 75%+ Wanted හඳුනාගන්න",
+                                fontSize = 10.5.sp,
+                                color = Color(0xFFBAE6FD),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF0284C7)) {
+                            Text(
+                                text = "AI Scan",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // 3b. Dedicated OIC Live Camera & Mic Player Launcher
             item(key = "oic_live_player_card") {
                 Card(
@@ -1261,11 +1360,26 @@ fun OICDashboardScreen(
                                             .weight(1f)
                                             .testTag("new_station_vehicle_input")
                                     )
+                                    IconButton(
+                                        onClick = {
+                                            newVehiclePhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("new_station_vehicle_photo_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PhotoCamera,
+                                            contentDescription = "Select vehicle photo",
+                                            tint = if (pendingVehiclePhotoUri != null) PoliceThemeColors.greenText else PoliceThemeColors.navyText
+                                        )
+                                    }
                                     Button(
                                         onClick = {
                                             if (newStationVehicleInput.isNotBlank()) {
-                                                viewModel.addStationVehicle(newStationVehicleInput)
+                                                viewModel.addStationVehicle(newStationVehicleInput, pendingVehiclePhotoUri)
                                                 newStationVehicleInput = ""
+                                                pendingVehiclePhotoUri = null
                                             }
                                         },
                                         modifier = Modifier.testTag("add_station_vehicle_btn")
@@ -1276,6 +1390,16 @@ fun OICDashboardScreen(
                                     }
                                 }
 
+                                if (pendingVehiclePhotoUri != null) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "📷 වාහනයේ ඡායාරූපයක් තෝරා ඇත",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PoliceThemeColors.greenText
+                                    )
+                                }
+
                                 if (stationVehicles.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(10.dp))
                                     @OptIn(ExperimentalLayoutApi::class)
@@ -1284,6 +1408,14 @@ fun OICDashboardScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         stationVehicles.forEach { veh ->
+                                            val vehPhoto = stationVehiclePhotos.firstOrNull {
+                                                it.vehicleNumber.equals(veh, ignoreCase = true)
+                                            }
+                                            val vehBmp = remember(vehPhoto?.photoBase64) {
+                                                vehPhoto?.photoBase64?.takeIf { it.isNotBlank() }?.let {
+                                                    ProfilePhotoUtils.decodeBase64ToBitmap(it)
+                                                }
+                                            }
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = MaterialTheme.colorScheme.surfaceVariant
@@ -1292,7 +1424,21 @@ fun OICDashboardScreen(
                                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = PoliceThemeColors.greenText, modifier = Modifier.size(14.dp))
+                                                    if (vehBmp != null && vehPhoto != null) {
+                                                        Image(
+                                                            bitmap = vehBmp.asImageBitmap(),
+                                                            contentDescription = veh,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier
+                                                                .size(28.dp)
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable {
+                                                                    viewedVehiclePhotoPair = veh to vehPhoto.photoBase64
+                                                                }
+                                                        )
+                                                    } else {
+                                                        Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = PoliceThemeColors.greenText, modifier = Modifier.size(16.dp))
+                                                    }
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(
                                                         text = veh,
@@ -1302,8 +1448,25 @@ fun OICDashboardScreen(
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     IconButton(
+                                                        onClick = {
+                                                            vehiclePendingPhotoUpload = veh
+                                                            existingVehiclePhotoPicker.launch(
+                                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                            )
+                                                        },
+                                                        modifier = Modifier.size(22.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.PhotoCamera,
+                                                            contentDescription = "Upload vehicle photo",
+                                                            tint = PoliceThemeColors.navyText,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(2.dp))
+                                                    IconButton(
                                                         onClick = { viewModel.removeStationVehicle(veh) },
-                                                        modifier = Modifier.size(20.dp)
+                                                        modifier = Modifier.size(22.dp)
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Default.Close,
@@ -1430,6 +1593,11 @@ fun OICDashboardScreen(
                                 selectedDateKey = selectedMapDate,
                                 isOicView = true,
                                 isMultiDayShiftMode = isMultiDayShiftMode,
+                                savedLocations = savedDutyLocations,
+                                onSaveDutyLocation = { name, note, lat, lng ->
+                                    viewModel.saveDutyLocationBookmark(name, note, lat, lng)
+                                },
+                                onDeleteDutyLocation = { viewModel.deleteDutyLocationBookmark(it) },
                                 onToggleMultiDayShiftMode = { viewModel.setMapMultiDayShiftMode(it) },
                                 onSelectDate = { viewModel.selectMapDate(it) },
                                 onNavigateToTarget = { target ->
@@ -1535,6 +1703,17 @@ fun OICDashboardScreen(
         )
     }
 
+    if (isFieldAiInspectorOpen) {
+        FieldAiInspectorDialog(
+            viewModel = viewModel,
+            onOpenWarrantsBoard = {
+                isFieldAiInspectorOpen = false
+                isBulletinDialogOpen = true
+            },
+            onDismiss = { isFieldAiInspectorOpen = false }
+        )
+    }
+
     memberToRemove?.let { target ->
         OicPasscodeRemoveMemberDialog(
             member = target,
@@ -1618,6 +1797,21 @@ fun OICDashboardScreen(
                     Text("රැඳී සිටින්න")
                 }
             }
+        )
+    }
+
+    if (isQuickCallDialogOpen) {
+        QuickCallLauncherDialog(
+            viewModel = viewModel,
+            onDismiss = { isQuickCallDialogOpen = false }
+        )
+    }
+
+    viewedVehiclePhotoPair?.let { (vehTitle, photoB64) ->
+        PhotoViewerDialog(
+            photoPath = "b64:$photoB64",
+            title = vehTitle,
+            onDismiss = { viewedVehiclePhotoPair = null }
         )
     }
 }
@@ -1894,7 +2088,7 @@ private fun SubordinateOfficerCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (onLiveMonitor != null && dutyVisible) {
+                    if (onLiveMonitor != null && !officer.hideDutyStatus) {
                         FilledTonalButton(
                             onClick = onLiveMonitor,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),

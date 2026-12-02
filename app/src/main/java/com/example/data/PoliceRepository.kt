@@ -23,12 +23,15 @@ import com.google.firebase.firestore.snapshots
 import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
+import java.security.MessageDigest
 
 class PoliceRepository(
     private val dao: PoliceDao,
@@ -1326,7 +1329,11 @@ class PoliceRepository(
         targetStationCode: String = "",
         targetUid: String = "",
         priority: String = "NORMAL",
-        senderPhotoBase64: String = ""
+        senderPhotoBase64: String = "",
+        attachmentBytes: ByteArray? = null,
+        attachmentType: String = "NONE",
+        attachmentName: String = "",
+        attachmentMimeType: String = ""
     ): Result<Unit> {
         val uid = requireUserId()
         if (uid.isBlank()) {
@@ -1337,8 +1344,59 @@ class PoliceRepository(
         if (cleanTitle.isBlank() || cleanMsg.isBlank()) {
             return Result.failure(IllegalArgumentException("Title and message must not be empty."))
         }
+        val validTargetType = if (targetType in listOf("ALL", "STATION", "USER")) targetType else "STATION"
+        val cleanStation = targetStationCode.trim().uppercase().take(64)
+        val cleanTargetUid = targetUid.trim()
+        val notifRef = db.collection("notifications").document()
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = nowMs + AppNotification.EXPIRY_MS
+        var uploadedChunkCount = 0
+        var sizeBytes = 0L
+        var safeName = ""
+        var safeMime = ""
+        var resolvedType = "NONE"
+
         return try {
-            val nowMs = System.currentTimeMillis()
+            if (attachmentBytes != null && attachmentBytes.isNotEmpty()) {
+                sizeBytes = attachmentBytes.size.toLong()
+                if (!ChatAttachmentUtils.isWithinSizeLimit(sizeBytes)) {
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "ගොනුව 10 MB ට වඩා අඩු විය යුතුය (${ChatAttachmentUtils.formatFileSize(sizeBytes)})."
+                        )
+                    )
+                }
+                val rawChunks = ChatAttachmentUtils.splitByteArray(attachmentBytes, ChatAttachmentUtils.CHUNK_RAW_BYTES)
+                if (rawChunks.isEmpty() || rawChunks.size > ChatAttachmentUtils.MAX_CHUNK_COUNT) {
+                    return Result.failure(IllegalArgumentException("ගොනු ප්‍රමාණය අනුමත සීමාව ඉක්මවයි (Max 10 MB)."))
+                }
+                safeName = ChatAttachmentUtils.sanitizeFileName(attachmentName, "notice_$nowMs")
+                safeMime = attachmentMimeType.trim().take(120)
+                resolvedType = attachmentType.takeIf { it in listOf("IMAGE", "PDF") }
+                    ?: ChatAttachmentUtils.inferMessageType(safeMime, safeName).let { inferred ->
+                        if (inferred in listOf("IMAGE", "PDF")) inferred else "IMAGE"
+                    }
+
+                rawChunks.forEachIndexed { idx, bytesSlice ->
+                    val encoded = Base64.encodeToString(bytesSlice, Base64.NO_WRAP)
+                    val chunkPayload = mapOf(
+                        "chunkIndex" to idx,
+                        "senderUid" to uid,
+                        "targetType" to validTargetType,
+                        "targetStationCode" to cleanStation,
+                        "targetUid" to cleanTargetUid,
+                        "data" to encoded
+                    )
+                    withTimeout(25_000L) {
+                        notifRef.collection("chunks")
+                            .document(idx.toString().padStart(4, '0'))
+                            .set(chunkPayload)
+                            .await()
+                    }
+                }
+                uploadedChunkCount = rawChunks.size
+            }
+
             val payload = mapOf(
                 "title" to cleanTitle,
                 "message" to cleanMsg,
@@ -1346,19 +1404,112 @@ class PoliceRepository(
                 "senderName" to senderName.trim().take(100),
                 "senderPhotoBase64" to senderPhotoBase64.take(150_000),
                 "senderRole" to if (senderRole in listOf("OIC", "OFFICER", "ADMIN_BRANCH", "MASTER_ADMIN")) senderRole else "OFFICER",
-                "targetType" to targetType,
-                "targetStationCode" to targetStationCode.trim().uppercase(),
-                "targetUid" to targetUid.trim(),
+                "targetType" to validTargetType,
+                "targetStationCode" to cleanStation,
+                "targetUid" to cleanTargetUid,
                 "priority" to if (priority == "URGENT" || priority == "HIGH") "URGENT" else "NORMAL",
+                "attachmentType" to resolvedType,
+                "attachmentName" to safeName.take(200),
+                "attachmentMimeType" to safeMime,
+                "attachmentSizeBytes" to sizeBytes,
+                "attachmentChunkCount" to uploadedChunkCount,
+                "expiresAtMs" to expiresAtMs,
                 "createdAtMs" to nowMs,
                 "createdAt" to FieldValue.serverTimestamp()
             )
-            db.collection("notifications").document().set(payload).await()
+            withTimeout(15_000L) {
+                notifRef.set(payload).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w("PoliceRepository", "Failed to send notification", e)
+            try {
+                for (idx in 0 until uploadedChunkCount) {
+                    notifRef.collection("chunks").document(idx.toString().padStart(4, '0')).delete()
+                }
+            } catch (_: Exception) {
+            }
+            Result.failure(e)
+        }
+    }
+
+    fun getCachedNotificationAttachmentFile(context: Context, notif: AppNotification): File? {
+        if (notif.id.isBlank() || !notif.hasAttachment()) return null
+        val dir = File(context.cacheDir, "notice_media")
+        val safeName = ChatAttachmentUtils.sanitizeFileName(notif.attachmentName, "${notif.id}.bin")
+        val target = File(dir, "${notif.id}_$safeName")
+        return if (target.exists() && target.length() > 0L &&
+            (notif.attachmentSizeBytes <= 0L || target.length() == notif.attachmentSizeBytes)
+        ) {
+            target
+        } else {
+            null
+        }
+    }
+
+    suspend fun downloadNotificationAttachmentToCache(
+        context: Context,
+        notif: AppNotification
+    ): Result<File> = withContext(Dispatchers.IO) {
+        if (notif.id.isBlank() || !notif.hasAttachment()) {
+            return@withContext Result.failure(IllegalArgumentException("ඇමුණුමක් නොමැත."))
+        }
+        getCachedNotificationAttachmentFile(context, notif)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+        val uid = requireUserId()
+        if (uid.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("ගොනුව බැලීමට පුරනය වී සිටිය යුතුය."))
+        }
+        try {
+            val mediaDir = File(context.cacheDir, "notice_media").apply { mkdirs() }
+            val safeName = ChatAttachmentUtils.sanitizeFileName(notif.attachmentName, "${notif.id}.bin")
+            val target = File(mediaDir, "${notif.id}_$safeName")
+            val temp = File(mediaDir, "${notif.id}_$safeName.tmp")
+
+            val chunksRef = db.collection("notifications").document(notif.id).collection("chunks")
+            val chunksSnap = withTimeout(35_000L) {
+                when {
+                    notif.senderUid == uid -> chunksRef.whereEqualTo("senderUid", uid).get().await()
+                    notif.targetType == "ALL" -> chunksRef.whereEqualTo("targetType", "ALL").get().await()
+                    notif.targetType == "USER" -> chunksRef.whereEqualTo("targetUid", notif.targetUid.ifBlank { uid }).get().await()
+                    else -> {
+                        val cleanStation = notif.targetStationCode.trim().uppercase()
+                        if (cleanStation.isNotBlank()) {
+                            chunksRef
+                                .whereEqualTo("targetType", "STATION")
+                                .whereEqualTo("targetStationCode", cleanStation)
+                                .get()
+                                .await()
+                        } else {
+                            chunksRef.whereEqualTo("senderUid", notif.senderUid).get().await()
+                        }
+                    }
+                }
+            }
+            if (chunksSnap.isEmpty) {
+                return@withContext Result.failure(IllegalStateException("ගොනුව Cloud වෙතින් හමු නොවීය."))
+            }
+            val sortedChunkDocs = chunksSnap.documents.sortedBy { it.getLong("chunkIndex") ?: 0L }
+            FileOutputStream(temp).use { fos ->
+                for (doc in sortedChunkDocs) {
+                    val b64 = doc.getString("data") ?: continue
+                    fos.write(Base64.decode(b64, Base64.DEFAULT))
+                }
+                fos.flush()
+            }
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            Result.success(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed downloading notification attachment", e)
             Result.failure(e)
         }
     }
@@ -1403,16 +1554,33 @@ class PoliceRepository(
         }
 
         return combine(allFlow, directFlow, stationFlow) { allList, directList, stationList ->
-            (allList + directList + stationList)
-                .distinctBy { it.id }
-                .sortedByDescending { it.createdAt?.toDate()?.time ?: it.createdAtMs }
+            val nowMs = System.currentTimeMillis()
+            val merged = (allList + directList + stationList).distinctBy { it.id }
+            merged
+                .filter { notif ->
+                    val expired = notif.isExpired(nowMs)
+                    if (expired && notif.id.isNotBlank() && notif.senderUid == uid) {
+                        db.collection("notifications").document(notif.id).delete()
+                    }
+                    !expired
+                }
+                .sortedByDescending { it.effectiveCreatedMs() }
         }
     }
 
     suspend fun deleteNotification(notificationId: String) {
         if (notificationId.isBlank()) return
         try {
-            db.collection("notifications").document(notificationId).delete().await()
+            val docRef = db.collection("notifications").document(notificationId)
+            try {
+                val snap = docRef.get().await()
+                val chunkCount = snap.getLong("attachmentChunkCount")?.toInt() ?: 0
+                for (i in 0 until chunkCount) {
+                    docRef.collection("chunks").document(i.toString().padStart(4, '0')).delete()
+                }
+            } catch (_: Exception) {
+            }
+            docRef.delete().await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1703,163 +1871,352 @@ class PoliceRepository(
         }
     }
 
-    // --- Police Contacts & Directory ---
+    // --- Police Contacts & Directory (Persistent Cache + Parallel Delta Sync + Official Officer Search) ---
+
+    private fun contactsCacheFile(context: Context): File =
+        File(context.filesDir, "cached_police_contacts_v1.json")
+
+    private fun parseContactsJsonArray(jsonString: String): List<PoliceContact> {
+        val jsonArray = JSONArray(jsonString)
+        val list = ArrayList<PoliceContact>(jsonArray.length())
+        for (i in 0 until jsonArray.length()) {
+            val obj = jsonArray.getJSONObject(i)
+            list.add(
+                PoliceContact(
+                    designation = obj.optString("designation", ""),
+                    rank = obj.optString("rank", ""),
+                    name = obj.optString("name", ""),
+                    officeNo = obj.optString("officeNo", ""),
+                    officeNo2 = obj.optString("officeNo2", ""),
+                    mobileNo = obj.optString("mobileNo", ""),
+                    officeNo3 = obj.optString("officeNo3", ""),
+                    fax = obj.optString("fax", ""),
+                    email = obj.optString("email", ""),
+                    oicTraffic = obj.optString("oicTraffic", ""),
+                    oicCrime = obj.optString("oicCrime", ""),
+                    oicVice = obj.optString("oicVice", ""),
+                    oicCommunity = obj.optString("oicCommunity", ""),
+                    locationGeo = obj.optString("locationGeo", ""),
+                    locationAddress = obj.optString("locationAddress", ""),
+                    source = obj.optString("source", "SHEET").ifBlank { "SHEET" }
+                )
+            )
+        }
+        return list
+    }
+
+    private fun serializeContactsToJsonArray(contacts: List<PoliceContact>): String {
+        val arr = JSONArray()
+        contacts.forEach { c ->
+            arr.put(
+                JSONObject().apply {
+                    put("designation", c.designation)
+                    put("rank", c.rank)
+                    put("name", c.name)
+                    put("officeNo", c.officeNo)
+                    put("officeNo2", c.officeNo2)
+                    put("mobileNo", c.mobileNo)
+                    put("officeNo3", c.officeNo3)
+                    put("fax", c.fax)
+                    put("email", c.email)
+                    put("oicTraffic", c.oicTraffic)
+                    put("oicCrime", c.oicCrime)
+                    put("oicVice", c.oicVice)
+                    put("oicCommunity", c.oicCommunity)
+                    put("locationGeo", c.locationGeo)
+                    put("locationAddress", c.locationAddress)
+                    put("source", c.source)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun computeContactsDigest(contacts: List<PoliceContact>): String {
+        val canonical = contacts
+            .map { c ->
+                listOf(
+                    c.source, c.designation, c.rank, c.name, c.officeNo, c.officeNo2,
+                    c.mobileNo, c.officeNo3, c.fax, c.email, c.oicTraffic,
+                    c.oicCrime, c.oicVice, c.oicCommunity, c.locationGeo, c.locationAddress
+                ).joinToString("|")
+            }
+            .sorted()
+            .joinToString("\n")
+        val bytes = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
     suspend fun loadOfflineContacts(context: Context): List<PoliceContact> = withContext(Dispatchers.IO) {
+        val cacheFile = contactsCacheFile(context)
+        if (cacheFile.exists() && cacheFile.length() > 2L) {
+            try {
+                val cached = parseContactsJsonArray(cacheFile.readText(Charsets.UTF_8))
+                if (cached.isNotEmpty()) {
+                    return@withContext cached
+                }
+            } catch (e: Exception) {
+                Log.w("PoliceRepository", "Failed reading cached contacts; falling back to assets", e)
+            }
+        }
         try {
             val jsonString = context.assets.open("police_contacts.json").bufferedReader().use { it.readText() }
-            val jsonArray = JSONArray(jsonString)
-            val list = mutableListOf<PoliceContact>()
-            for (i in 0 until jsonArray.length()) {
-                val obj = jsonArray.getJSONObject(i)
-                list.add(
-                    PoliceContact(
-                        designation = obj.optString("designation", ""),
-                        rank = obj.optString("rank", ""),
-                        name = obj.optString("name", ""),
-                        officeNo = obj.optString("officeNo", ""),
-                        officeNo2 = obj.optString("officeNo2", ""),
-                        mobileNo = obj.optString("mobileNo", ""),
-                        officeNo3 = obj.optString("officeNo3", ""),
-                        fax = obj.optString("fax", ""),
-                        email = obj.optString("email", ""),
-                        oicTraffic = obj.optString("oicTraffic", ""),
-                        oicCrime = obj.optString("oicCrime", ""),
-                        oicVice = obj.optString("oicVice", ""),
-                        oicCommunity = obj.optString("oicCommunity", ""),
-                        locationGeo = obj.optString("locationGeo", ""),
-                        locationAddress = obj.optString("locationAddress", ""),
-                        source = "SHEET"
-                    )
-                )
-            }
-            list
+            parseContactsJsonArray(jsonString)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("PoliceRepository", "Failed loading asset contacts", e)
             emptyList()
         }
     }
 
-    suspend fun fetchLiveGoogleSheetContacts(): List<PoliceContact>? = withContext(Dispatchers.IO) {
-        try {
-            val list = mutableListOf<PoliceContact>()
-
-            // 1. Fetch Google Sheet contacts
-            try {
-                val urlString = "https://sheets.googleapis.com/v4/spreadsheets/1tMu-Wpwht7dH0NF4YSfiWjlttS_WOsgrbfJ3_zsJYd0/values/Sheet1!A1:Z1000?key=AIzaSyC6wDD_qFJmgK3tQICKrmgh6IgtWUbI0ps"
-                val connection = URL(urlString).openConnection() as HttpURLConnection
-                connection.connectTimeout = 4000
-                connection.readTimeout = 4000
-                connection.requestMethod = "GET"
-
-                if (connection.responseCode == 200) {
-                    val response = connection.inputStream.bufferedReader().use { it.readText() }
-                    val root = JSONObject(response)
-                    val values = root.optJSONArray("values")
-                    if (values != null) {
-                        for (i in 1 until values.length()) {
-                            val row = values.getJSONArray(i)
-                            fun col(idx: Int): String = if (idx < row.length()) row.optString(idx, "").trim() else ""
-                            val contact = PoliceContact(
-                                designation = col(0),
-                                rank = col(1),
-                                name = col(2),
-                                officeNo = col(3),
-                                officeNo2 = col(4),
-                                mobileNo = col(5),
-                                officeNo3 = col(6),
-                                fax = col(7),
-                                email = col(8),
-                                oicTraffic = col(9),
-                                oicCrime = col(10),
-                                oicVice = col(11),
-                                oicCommunity = col(12),
-                                locationGeo = col(13),
-                                locationAddress = col(14),
-                                source = "SHEET"
-                            )
-                            if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
-                                list.add(contact)
-                            }
-                        }
+    private fun fetchSheetContactsSync(): List<PoliceContact>? {
+        return try {
+            val urlString = "https://sheets.googleapis.com/v4/spreadsheets/1tMu-Wpwht7dH0NF4YSfiWjlttS_WOsgrbfJ3_zsJYd0/values/Sheet1!A1:Z1000?key=AIzaSyC6wDD_qFJmgK3tQICKrmgh6IgtWUbI0ps"
+            val connection = URL(urlString).openConnection() as HttpURLConnection
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            connection.requestMethod = "GET"
+            if (connection.responseCode == 200) {
+                val response = connection.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(response)
+                val values = root.optJSONArray("values") ?: return null
+                val out = mutableListOf<PoliceContact>()
+                for (i in 1 until values.length()) {
+                    val row = values.getJSONArray(i)
+                    fun col(idx: Int): String = if (idx < row.length()) row.optString(idx, "").trim() else ""
+                    val contact = PoliceContact(
+                        designation = col(0),
+                        rank = col(1),
+                        name = col(2),
+                        officeNo = col(3),
+                        officeNo2 = col(4),
+                        mobileNo = col(5),
+                        officeNo3 = col(6),
+                        fax = col(7),
+                        email = col(8),
+                        oicTraffic = col(9),
+                        oicCrime = col(10),
+                        oicVice = col(11),
+                        oicCommunity = col(12),
+                        locationGeo = col(13),
+                        locationAddress = col(14),
+                        source = "SHEET"
+                    )
+                    if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
+                        out.add(contact)
                     }
                 }
-            } catch (e: Exception) {
-                Log.w("PoliceRepository", "Failed fetching Google Sheet contacts", e)
-            }
-
-            // 2. Fetch officers contact list
-            try {
-                val url1 = URL("http://apps.police.lk:45565/officers/contact-list")
-                val conn1 = url1.openConnection() as HttpURLConnection
-                conn1.connectTimeout = 4000
-                conn1.readTimeout = 4000
-                conn1.requestMethod = "GET"
-                if (conn1.responseCode == 200) {
-                    val resp1 = conn1.inputStream.bufferedReader().use { it.readText() }
-                    val arr1 = JSONArray(resp1)
-                    for (i in 0 until arr1.length()) {
-                        val obj = arr1.getJSONObject(i)
-                        val contact = PoliceContact(
-                            designation = obj.optString("designation", ""),
-                            rank = obj.optString("rank", ""),
-                            name = obj.optString("name", ""),
-                            officeNo = obj.optString("general_no", obj.optString("officeNo", "")),
-                            officeNo2 = obj.optString("other_contacts", ""),
-                            mobileNo = obj.optString("mobile_no", obj.optString("mobileNo", "")),
-                            officeNo3 = "",
-                            fax = obj.optString("fax", ""),
-                            email = obj.optString("email", ""),
-                            locationAddress = obj.optString("station", ""),
-                            source = "OFFICERS_API"
-                        )
-                        if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
-                            list.add(contact)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w("PoliceRepository", "Failed fetching officers contact-list", e)
-            }
-
-            // 3. Fetch station contacts list
-            try {
-                val url2 = URL("http://apps.police.lk:45565/station-contacts/list")
-                val conn2 = url2.openConnection() as HttpURLConnection
-                conn2.connectTimeout = 4000
-                conn2.readTimeout = 4000
-                conn2.requestMethod = "GET"
-                if (conn2.responseCode == 200) {
-                    val resp2 = conn2.inputStream.bufferedReader().use { it.readText() }
-                    val arr2 = JSONArray(resp2)
-                    for (i in 0 until arr2.length()) {
-                        val obj = arr2.getJSONObject(i)
-                        val contact = PoliceContact(
-                            designation = obj.optString("designation", "Station Contact"),
-                            rank = obj.optString("rank", ""),
-                            name = obj.optString("name", ""),
-                            officeNo = obj.optString("genaral_number", obj.optString("officeNo", "")),
-                            officeNo2 = "",
-                            mobileNo = obj.optString("official_mobile_no", obj.optString("mobileNo", "")),
-                            fax = obj.optString("fax_no", obj.optString("fax", "")),
-                            email = obj.optString("email", ""),
-                            locationAddress = obj.optString("station", ""),
-                            source = "STATION_API"
-                        )
-                        if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
-                            list.add(contact)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w("PoliceRepository", "Failed fetching station-contacts/list", e)
-            }
-
-            if (list.isNotEmpty()) list else null
+                out.takeIf { it.isNotEmpty() }
+            } else null
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("PoliceRepository", "Failed fetching Google Sheet contacts", e)
             null
         }
     }
+
+    private fun fetchOfficersApiContactsSync(): List<PoliceContact>? {
+        return try {
+            val conn1 = URL("http://apps.police.lk:45565/officers/contact-list").openConnection() as HttpURLConnection
+            conn1.connectTimeout = 5000
+            conn1.readTimeout = 5000
+            conn1.requestMethod = "GET"
+            if (conn1.responseCode == 200) {
+                val resp1 = conn1.inputStream.bufferedReader().use { it.readText() }
+                val arr1 = JSONArray(resp1)
+                val out = mutableListOf<PoliceContact>()
+                for (i in 0 until arr1.length()) {
+                    val obj = arr1.getJSONObject(i)
+                    val contact = PoliceContact(
+                        designation = obj.optString("designation", ""),
+                        rank = obj.optString("rank", ""),
+                        name = obj.optString("name", ""),
+                        officeNo = obj.optString("general_no", obj.optString("officeNo", "")),
+                        officeNo2 = obj.optString("other_contacts", ""),
+                        mobileNo = obj.optString("mobile_no", obj.optString("mobileNo", "")),
+                        officeNo3 = "",
+                        fax = obj.optString("fax", ""),
+                        email = obj.optString("email", ""),
+                        locationAddress = obj.optString("station", ""),
+                        source = "OFFICERS_API"
+                    )
+                    if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
+                        out.add(contact)
+                    }
+                }
+                out.takeIf { it.isNotEmpty() }
+            } else null
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed fetching officers contact-list", e)
+            null
+        }
+    }
+
+    private fun fetchStationApiContactsSync(): List<PoliceContact>? {
+        return try {
+            val conn2 = URL("http://apps.police.lk:45565/station-contacts/list").openConnection() as HttpURLConnection
+            conn2.connectTimeout = 5000
+            conn2.readTimeout = 5000
+            conn2.requestMethod = "GET"
+            if (conn2.responseCode == 200) {
+                val resp2 = conn2.inputStream.bufferedReader().use { it.readText() }
+                val arr2 = JSONArray(resp2)
+                val out = mutableListOf<PoliceContact>()
+                for (i in 0 until arr2.length()) {
+                    val obj = arr2.getJSONObject(i)
+                    val contact = PoliceContact(
+                        designation = obj.optString("designation", "Station Contact"),
+                        rank = obj.optString("rank", ""),
+                        name = obj.optString("name", ""),
+                        officeNo = obj.optString("genaral_number", obj.optString("officeNo", "")),
+                        officeNo2 = "",
+                        mobileNo = obj.optString("official_mobile_no", obj.optString("mobileNo", "")),
+                        fax = obj.optString("fax_no", obj.optString("fax", "")),
+                        email = obj.optString("email", ""),
+                        locationAddress = obj.optString("station", ""),
+                        source = "STATION_API"
+                    )
+                    if (contact.displayName.isNotBlank() || contact.primaryPhone.isNotBlank()) {
+                        out.add(contact)
+                    }
+                }
+                out.takeIf { it.isNotEmpty() }
+            } else null
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed fetching station-contacts/list", e)
+            null
+        }
+    }
+
+    suspend fun refreshContactsIfChanged(
+        context: Context,
+        currentCached: List<PoliceContact> = emptyList()
+    ): ContactRefreshResult = withContext(Dispatchers.IO) {
+        val baseline = if (currentCached.isNotEmpty()) currentCached else loadOfflineContacts(context)
+        val (sheetList, officersList, stationList) = coroutineScope {
+            val d1 = async { fetchSheetContactsSync() }
+            val d2 = async { fetchOfficersApiContactsSync() }
+            val d3 = async { fetchStationApiContactsSync() }
+            Triple(d1.await(), d2.await(), d3.await())
+        }
+
+        val anyFetched = sheetList != null || officersList != null || stationList != null
+        if (!anyFetched) {
+            return@withContext ContactRefreshResult(
+                contacts = baseline,
+                hasChanges = false,
+                updatedCount = 0,
+                loadedFromCache = baseline.isNotEmpty()
+            )
+        }
+
+        val merged = buildList {
+            addAll(sheetList ?: baseline.filter { it.source == "SHEET" })
+            addAll(officersList ?: baseline.filter { it.source == "OFFICERS_API" })
+            addAll(stationList ?: baseline.filter { it.source == "STATION_API" })
+        }
+
+        val oldDigest = computeContactsDigest(baseline)
+        val newDigest = computeContactsDigest(merged)
+        val cacheExists = contactsCacheFile(context).let { it.exists() && it.length() > 2L }
+
+        val changed = oldDigest != newDigest || !cacheExists
+        if (changed && merged.isNotEmpty()) {
+            try {
+                val tmp = File(context.filesDir, "cached_police_contacts_v1.tmp")
+                tmp.writeText(serializeContactsToJsonArray(merged), Charsets.UTF_8)
+                val target = contactsCacheFile(context)
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                Log.w("PoliceRepository", "Failed writing cached contacts delta", e)
+            }
+        }
+
+        ContactRefreshResult(
+            contacts = merged,
+            hasChanges = oldDigest != newDigest,
+            updatedCount = kotlin.math.abs(merged.size - baseline.size),
+            loadedFromCache = !anyFetched
+        )
+    }
+
+    suspend fun fetchLiveGoogleSheetContacts(): List<PoliceContact>? = withContext(Dispatchers.IO) {
+        val (sheetList, officersList, stationList) = coroutineScope {
+            val d1 = async { fetchSheetContactsSync() }
+            val d2 = async { fetchOfficersApiContactsSync() }
+            val d3 = async { fetchStationApiContactsSync() }
+            Triple(d1.await(), d2.await(), d3.await())
+        }
+        val combined = buildList {
+            if (sheetList != null) addAll(sheetList)
+            if (officersList != null) addAll(officersList)
+            if (stationList != null) addAll(stationList)
+        }
+        combined.takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun searchOfficialOfficers(keyword: String): Result<List<OfficialSearchedOfficer>> =
+        withContext(Dispatchers.IO) {
+            val clean = keyword.trim()
+            if (clean.isBlank()) {
+                return@withContext Result.success(emptyList())
+            }
+            try {
+                val url = URL("http://apps.police.lk:45565/officers/search")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val body = JSONObject().put("keyword", clean).toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    return@withContext Result.failure(IllegalStateException("සේවාදායක දෝෂයකි (HTTP $code)"))
+                }
+                val resp = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+                val arr = when {
+                    resp.startsWith("[") -> JSONArray(resp)
+                    resp.startsWith("{") -> {
+                        val obj = JSONObject(resp)
+                        obj.optJSONArray("data")
+                            ?: obj.optJSONArray("results")
+                            ?: obj.optJSONArray("officers")
+                            ?: JSONArray()
+                    }
+                    else -> JSONArray()
+                }
+                val out = mutableListOf<OfficialSearchedOfficer>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    out.add(
+                        OfficialSearchedOfficer(
+                            registerId = obj.optLong("register_id", obj.optLong("registerId", 0L)),
+                            nationalId = obj.optString("national_id", obj.optString("nationalId", "")),
+                            name = obj.optString("name", obj.optString("full_name", "")),
+                            rank = obj.optString("rank", ""),
+                            regimentalNumber = obj.optString("regimental_number", obj.optString("regimentalNumber", "")),
+                            stationName = obj.optString("station_name", obj.optString("station", "")),
+                            identityNumber = obj.optString("identity_number", obj.optString("identityNumber", "")),
+                            enlistDate = obj.optString("enlist_date", obj.optString("enlistDate", "")),
+                            reportedDate = obj.optString("reported_date", obj.optString("reportedDate", ""))
+                        )
+                    )
+                }
+                Result.success(out)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("PoliceRepository", "Failed searching official officers API", e)
+                Result.failure(e)
+            }
+        }
 
     // --- Live OIC Camera & Audio Monitoring ---
 
@@ -3215,8 +3572,10 @@ class PoliceRepository(
     fun observeAllNotificationsGlobal(): Flow<List<AppNotification>> = db.collection("notifications")
         .snapshots()
         .map { snapshot ->
+            val nowMs = System.currentTimeMillis()
             snapshot.toObjects(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .sortedByDescending { it.createdAt?.toDate()?.time ?: it.createdAtMs }
+                .filter { !it.isExpired(nowMs) }
+                .sortedByDescending { it.effectiveCreatedMs() }
         }
         .catch { e ->
             if (e is CancellationException && e.cause == null) throw e
@@ -3413,6 +3772,353 @@ class PoliceRepository(
             throw e
         } catch (e: Exception) {
             Log.w("PoliceRepository", "Master resolve all SOS failed", e)
+            Result.failure(e)
+        }
+    }
+
+    // --- AI Warrants / Wanted Persons & Vehicles (30-Day Retention) ---
+
+    fun observeActiveWarrantsWanted(): Flow<List<WarrantWantedRecord>> {
+        if (requireUserId().isBlank()) return flowOf(emptyList())
+        return db.collection("warrants_wanted")
+            .whereEqualTo("status", "ACTIVE")
+            .snapshots()
+            .map { snap ->
+                val nowMs = System.currentTimeMillis()
+                val myUid = requireUserId()
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(WarrantWantedRecord::class.java)?.copy(id = doc.id)
+                }
+                    .filter { rec ->
+                        val expired = rec.isExpired(nowMs)
+                        if (expired && rec.id.isNotBlank() && rec.createdByUid == myUid) {
+                            db.collection("warrants_wanted").document(rec.id).delete()
+                        }
+                        !expired
+                    }
+                    .sortedByDescending { it.createdAtMs }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing active warrants/wanted", e)
+                emit(emptyList())
+            }
+    }
+
+    fun observeAllWarrantsWantedGlobal(): Flow<List<WarrantWantedRecord>> = db.collection("warrants_wanted")
+        .snapshots()
+        .map { snap ->
+            val nowMs = System.currentTimeMillis()
+            snap.documents.mapNotNull { doc ->
+                doc.toObject(WarrantWantedRecord::class.java)?.copy(id = doc.id)
+            }
+                .filter { !it.isExpired(nowMs) }
+                .sortedByDescending { it.createdAtMs }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global warrants/wanted", e)
+            emit(emptyList())
+        }
+
+    suspend fun saveWarrantWantedRecord(record: WarrantWantedRecord): Result<String> {
+        val uid = requireUserId()
+        if (uid.isBlank()) return Result.failure(IllegalStateException("පුරනය වී සිටිය යුතුය."))
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = nowMs + WarrantWantedRecord.RETENTION_30_DAYS_MS
+        val ref = db.collection("warrants_wanted").document()
+        val validCategory = record.category.takeIf {
+            it in listOf(
+                WarrantWantedRecord.CATEGORY_WARRANT,
+                WarrantWantedRecord.CATEGORY_WANTED_PERSON,
+                WarrantWantedRecord.CATEGORY_WANTED_VEHICLE
+            )
+        } ?: WarrantWantedRecord.CATEGORY_WARRANT
+        val payload = mapOf(
+            "oicStationCode" to record.oicStationCode.trim().uppercase().take(64),
+            "category" to validCategory,
+            "title" to record.title.trim().take(160),
+            "targetName" to record.targetName.trim().take(120),
+            "idNumber" to record.idNumber.trim().uppercase().take(32),
+            "vehicleNumber" to record.vehicleNumber.trim().uppercase().take(32),
+            "description" to record.description.trim().take(1000),
+            "aiExtractedSummary" to record.aiExtractedSummary.trim().take(1000),
+            "aiVisualTraits" to record.aiVisualTraits.trim().take(600),
+            "photoBase64" to record.photoBase64.take(280_000),
+            "createdByUid" to uid,
+            "createdByName" to record.createdByName.trim().take(120),
+            "createdByRole" to record.createdByRole.trim().take(32),
+            "createdByPhotoBase64" to record.createdByPhotoBase64.take(150_000),
+            "status" to if (record.status == "EXECUTED") "EXECUTED" else "ACTIVE",
+            "createdAtMs" to nowMs,
+            "expiresAtMs" to expiresAtMs,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        return try {
+            withTimeout(15_000L) { ref.set(payload).await() }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed saving warrant/wanted record", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWarrantWantedStatus(recordId: String, newStatus: String): Result<Unit> {
+        if (recordId.isBlank() || requireUserId().isBlank()) return Result.failure(IllegalArgumentException("Invalid record"))
+        val clean = if (newStatus == "EXECUTED") "EXECUTED" else "ACTIVE"
+        return try {
+            db.collection("warrants_wanted").document(recordId).update("status", clean).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteWarrantWantedRecord(recordId: String): Result<Unit> {
+        if (recordId.isBlank() || requireUserId().isBlank()) return Result.success(Unit)
+        return try {
+            db.collection("warrants_wanted").document(recordId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // --- Real-Time Field Inspection (Vehicle / ID Card AI Analysis & 30d Matching) ---
+
+    fun observeFieldInspections(uid: String, stationCode: String?, role: String): Flow<List<FieldInspectionRecord>> {
+        if (uid.isBlank()) return flowOf(emptyList())
+        val cleanStation = stationCode.orEmpty().trim().uppercase()
+        val query = if (role in listOf("OIC", "ADMIN_BRANCH") && cleanStation.isNotBlank()) {
+            db.collection("field_inspections").whereEqualTo("oicStationCode", cleanStation)
+        } else {
+            db.collection("field_inspections").whereEqualTo("officerUid", uid)
+        }
+        return query.snapshots()
+            .map { snap ->
+                val nowMs = System.currentTimeMillis()
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(FieldInspectionRecord::class.java)?.let { rec ->
+                        val explicitWanted = doc.getBoolean("isWantedMatch") ?: rec.isWantedMatch
+                        rec.copy(id = doc.id, isWantedMatch = explicitWanted || rec.bestMatchPercentage > 75)
+                    }
+                }
+                    .filter { rec -> rec.expiresAtMs <= 0L || rec.expiresAtMs > nowMs }
+                    .sortedByDescending { it.createdAtMs }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing field inspections", e)
+                emit(emptyList())
+            }
+    }
+
+    fun observeAllFieldInspectionsGlobal(): Flow<List<FieldInspectionRecord>> = db.collection("field_inspections")
+        .snapshots()
+        .map { snap ->
+            val nowMs = System.currentTimeMillis()
+            snap.documents.mapNotNull { doc ->
+                doc.toObject(FieldInspectionRecord::class.java)?.let { rec ->
+                    val explicitWanted = doc.getBoolean("isWantedMatch") ?: rec.isWantedMatch
+                    rec.copy(id = doc.id, isWantedMatch = explicitWanted || rec.bestMatchPercentage > 75)
+                }
+            }
+                .filter { rec -> rec.expiresAtMs <= 0L || rec.expiresAtMs > nowMs }
+                .sortedByDescending { it.createdAtMs }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global field inspections", e)
+            emit(emptyList())
+        }
+
+    suspend fun saveFieldInspectionRecord(record: FieldInspectionRecord): Result<String> {
+        val uid = requireUserId()
+        if (uid.isBlank()) return Result.failure(IllegalStateException("පුරනය වී සිටිය යුතුය."))
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = nowMs + WarrantWantedRecord.RETENTION_30_DAYS_MS
+        val ref = db.collection("field_inspections").document()
+        val pct = record.bestMatchPercentage.coerceIn(0, 100)
+        val payload = mapOf(
+            "oicStationCode" to record.oicStationCode.trim().uppercase().take(64),
+            "officerUid" to uid,
+            "officerName" to record.officerName.trim().take(120),
+            "officerRank" to record.officerRank.trim().take(64),
+            "officerBadge" to record.officerBadge.trim().take(40),
+            "inspectionType" to if (record.inspectionType in listOf("ID_OR_PERSON", "VEHICLE")) record.inspectionType else "VEHICLE",
+            "capturedPhotoBase64" to record.capturedPhotoBase64.take(280_000),
+            "extractedIdNumber" to record.extractedIdNumber.trim().uppercase().take(32),
+            "extractedName" to record.extractedName.trim().take(120),
+            "extractedVehicleNumber" to record.extractedVehicleNumber.trim().uppercase().take(32),
+            "aiDetailsSummary" to record.aiDetailsSummary.trim().take(1500),
+            "bestMatchWarrantId" to record.bestMatchWarrantId.trim(),
+            "bestMatchTitle" to record.bestMatchTitle.trim().take(160),
+            "bestMatchPercentage" to pct,
+            "isWantedMatch" to (pct > 75 || record.isWantedMatch),
+            "matchReason" to record.matchReason.trim().take(400),
+            "lat" to record.lat,
+            "lng" to record.lng,
+            "createdAtMs" to nowMs,
+            "expiresAtMs" to expiresAtMs,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        return try {
+            withTimeout(15_000L) { ref.set(payload).await() }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed saving field inspection", e)
+            Result.failure(e)
+        }
+    }
+
+    // --- Station Vehicle Photos ---
+
+    fun observeStationVehiclePhotos(stationCode: String): Flow<List<StationVehiclePhoto>> {
+        val cleanStation = stationCode.trim().uppercase().take(64)
+        if (cleanStation.isBlank() || requireUserId().isBlank()) return flowOf(emptyList())
+        return db.collection("station_vehicles").document(cleanStation)
+            .collection("photos")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(StationVehiclePhoto::class.java)?.let { item ->
+                        item.copy(id = doc.id, vehicleNumber = item.vehicleNumber.ifBlank { doc.id })
+                    }
+                }.sortedBy { it.vehicleNumber }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing vehicle photos", e)
+                emit(emptyList())
+            }
+    }
+
+    fun observeAllStationVehiclePhotosGlobal(): Flow<List<StationVehiclePhoto>> = db.collectionGroup("photos")
+        .snapshots()
+        .map { snap ->
+            snap.documents.mapNotNull { doc ->
+                doc.toObject(StationVehiclePhoto::class.java)?.let { item ->
+                    item.copy(id = doc.id, vehicleNumber = item.vehicleNumber.ifBlank { doc.id })
+                }
+            }.sortedByDescending { it.updatedAtMs }
+        }
+        .catch { e ->
+            if (e is CancellationException && e.cause == null) throw e
+            Log.w("PoliceRepository", "Error observing global vehicle photos", e)
+            emit(emptyList())
+        }
+
+    suspend fun saveStationVehiclePhoto(
+        stationCode: String,
+        vehicleNumber: String,
+        photoBase64: String,
+        uploadedByName: String
+    ): Result<Unit> {
+        val uid = requireUserId()
+        val cleanStation = stationCode.trim().uppercase().take(64)
+        val cleanVeh = vehicleNumber.trim().uppercase().take(32)
+        val docKey = cleanVeh.replace("/", "_")
+        if (uid.isBlank() || cleanStation.isBlank() || docKey.isBlank()) {
+            return Result.failure(IllegalArgumentException("වලංගු වාහන තොරතුරු නොමැත."))
+        }
+        if (photoBase64.isBlank()) return Result.success(Unit)
+        val nowMs = System.currentTimeMillis()
+        val payload = mapOf(
+            "oicStationCode" to cleanStation,
+            "vehicleNumber" to cleanVeh,
+            "photoBase64" to photoBase64.take(280_000),
+            "uploadedByUid" to uid,
+            "uploadedByName" to uploadedByName.trim().take(120),
+            "createdAtMs" to nowMs,
+            "updatedAtMs" to nowMs
+        )
+        return try {
+            db.collection("station_vehicles").document(cleanStation)
+                .collection("photos").document(docKey)
+                .set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed saving vehicle photo", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStationVehiclePhoto(stationCode: String, vehicleNumber: String) {
+        val cleanStation = stationCode.trim().uppercase().take(64)
+        val docKey = vehicleNumber.trim().uppercase().replace("/", "_").take(32)
+        if (cleanStation.isBlank() || docKey.isBlank()) return
+        try {
+            db.collection("station_vehicles").document(cleanStation)
+                .collection("photos").document(docKey)
+                .delete().await()
+        } catch (_: Exception) {
+        }
+    }
+
+    // --- Saved Duty GPS Locations (Bookmarks + Google Maps Navigation) ---
+
+    fun observeSavedDutyLocations(uid: String): Flow<List<SavedDutyLocation>> {
+        if (uid.isBlank()) return flowOf(emptyList())
+        return db.collection("saved_duty_locations")
+            .whereEqualTo("officerUid", uid)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(SavedDutyLocation::class.java)?.copy(id = doc.id)
+                }.sortedByDescending { it.createdAtMs }
+            }
+            .catch { e ->
+                if (e is CancellationException && e.cause == null) throw e
+                Log.w("PoliceRepository", "Error observing saved duty locations", e)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun saveDutyLocation(location: SavedDutyLocation): Result<String> {
+        val uid = requireUserId()
+        if (uid.isBlank()) return Result.failure(IllegalStateException("පුරනය වී සිටිය යුතුය."))
+        val cleanName = location.name.trim().take(120)
+        if (cleanName.isBlank()) return Result.failure(IllegalArgumentException("ස්ථානයේ නම ඇතුළත් කරන්න."))
+        val ref = db.collection("saved_duty_locations").document()
+        val payload = mapOf(
+            "officerUid" to uid,
+            "oicStationCode" to location.oicStationCode.trim().uppercase().take(64),
+            "name" to cleanName,
+            "note" to location.note.trim().take(300),
+            "lat" to location.lat,
+            "lng" to location.lng,
+            "createdAtMs" to System.currentTimeMillis(),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        return try {
+            withTimeout(12_000L) { ref.set(payload).await() }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PoliceRepository", "Failed saving duty location", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDutyLocation(locationId: String): Result<Unit> {
+        if (locationId.isBlank() || requireUserId().isBlank()) return Result.success(Unit)
+        return try {
+            db.collection("saved_duty_locations").document(locationId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

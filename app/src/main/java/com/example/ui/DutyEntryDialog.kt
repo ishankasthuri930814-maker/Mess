@@ -96,10 +96,13 @@ import coil.compose.rememberAsyncImagePainter
 import androidx.compose.material3.Checkbox
 import com.example.ui.theme.BadgeGold
 import com.example.ui.theme.DutyActiveGreen
+import androidx.compose.ui.graphics.asImageBitmap
 import com.example.data.DutyRecord
+import com.example.data.StationVehiclePhoto
 import com.example.ui.theme.DutyOffOrange
 import com.example.ui.theme.PoliceThemeColors
 import com.example.util.DutySlotRules
+import com.example.util.ProfilePhotoUtils
 import com.example.util.ReserveHolderInfo
 import java.io.File
 import java.text.SimpleDateFormat
@@ -115,6 +118,7 @@ fun DutyEntryDialog(
     currentUserUid: String = "",
     activeSingleSlotHolders: Map<String, ReserveHolderInfo> = emptyMap(),
     stationVehicles: List<String> = emptyList(),
+    stationVehiclePhotos: List<StationVehiclePhoto> = emptyList(),
     onVerifyAdminPasscode: ((String) -> Boolean)? = null,
     onDismiss: () -> Unit,
     onSubmit: (
@@ -960,6 +964,37 @@ fun DutyEntryDialog(
                                         .fillMaxWidth()
                                         .testTag("duty_vehicle_input")
                                 )
+
+                                val matchedVehPhoto = remember(selectedVehicle, stationVehiclePhotos) {
+                                    stationVehiclePhotos.firstOrNull {
+                                        it.vehicleNumber.equals(selectedVehicle.trim(), ignoreCase = true) && it.photoBase64.isNotBlank()
+                                    }
+                                }
+                                val matchedVehBitmap = remember(matchedVehPhoto?.photoBase64) {
+                                    matchedVehPhoto?.photoBase64?.let { ProfilePhotoUtils.decodeBase64ToBitmap(it) }
+                                }
+                                if (matchedVehBitmap != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Image(
+                                            bitmap = matchedVehBitmap.asImageBitmap(),
+                                            contentDescription = selectedVehicle,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = "$selectedVehicle ඡායාරූපය තහවුරුයි",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = PoliceThemeColors.greenText
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

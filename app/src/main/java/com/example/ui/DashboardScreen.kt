@@ -135,7 +135,8 @@ fun DashboardScreen(
     onOpenMap: () -> Unit = {},
     onOpenSos: () -> Unit = {},
     onOpenBulletins: () -> Unit = {},
-    onOpenFieldToolkit: () -> Unit = {}
+    onOpenFieldToolkit: () -> Unit = {},
+    onOpenAiInspector: () -> Unit = {}
 ) {
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
     val profile by viewModel.officerProfile.collectAsStateWithLifecycle()
@@ -407,6 +408,71 @@ fun DashboardScreen(
                                 maxLines = 1
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // AI Real-Time ID / Person / Vehicle Field Inspection Quick Action
+        item {
+            Card(
+                onClick = onOpenAiInspector,
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                border = BorderStroke(1.2.dp, Color(0xFF38BDF8).copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_ai_inspector_button")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF38BDF8).copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = "AI Field Inspection",
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI ක්ෂේත්‍ර පරීක්ෂාව (ID / පුද්ගල / වාහන)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Real-time AI විශ්ලේෂණය සහ 75%+ Wanted හඳුනාගැනීම",
+                            fontSize = 10.5.sp,
+                            color = Color(0xFFBAE6FD),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFF0284C7)
+                    ) {
+                        Text(
+                            text = "AI Scan",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
                     }
                 }
             }

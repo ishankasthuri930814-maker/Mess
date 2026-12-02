@@ -1,6 +1,10 @@
 package com.example.ui
 
 import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -23,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -32,24 +37,41 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.rememberAsyncImagePainter
 import com.example.R
 import com.example.data.*
 import com.example.ui.theme.*
 import com.example.util.DateTimeUtils
 import com.example.util.ExportDownloadResult
 import com.example.util.MasterExportHelper
+import com.example.util.ProfilePhotoUtils
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MasterStationsVehiclesTab(
     users: List<AppUser>,
     stationVehicles: Map<String, List<String>>,
+    stationVehiclePhotos: List<StationVehiclePhoto> = emptyList(),
     dutiesCountByStation: Map<String, Int>,
     selectedStationFilter: String,
-    onSaveStationVehicles: (stationCode: String, vehicles: List<String>) -> Unit
+    onSaveStationVehicles: (stationCode: String, vehicles: List<String>) -> Unit,
+    onUploadVehiclePhoto: ((stationCode: String, vehicleNumber: String, photoUri: Uri) -> Unit)? = null
 ) {
     var targetStationInput by remember { mutableStateOf(selectedStationFilter.takeIf { it != "ALL" }.orEmpty()) }
     var newVehicleInput by remember { mutableStateOf("") }
+    var uploadTargetPair by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var viewedVehiclePhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val vehiclePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val pair = uploadTargetPair
+        uploadTargetPair = null
+        if (uri != null && pair != null && onUploadVehiclePhoto != null) {
+            onUploadVehiclePhoto(pair.first, pair.second, uri)
+        }
+    }
 
     val allStationCodes = remember(users, stationVehicles) {
         (users.mapNotNull { it.oicStationCode?.trim()?.uppercase() } + stationVehicles.keys.map { it.trim().uppercase() })
@@ -181,18 +203,65 @@ fun MasterStationsVehiclesTab(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 vehicles.forEach { veh ->
+                                    val vehPhoto = stationVehiclePhotos.firstOrNull {
+                                        it.oicStationCode.equals(stationCode, ignoreCase = true) &&
+                                            it.vehicleNumber.equals(veh, ignoreCase = true)
+                                    }
+                                    val vehBmp = remember(vehPhoto?.photoBase64) {
+                                        vehPhoto?.photoBase64?.takeIf { it.isNotBlank() }?.let {
+                                            ProfilePhotoUtils.decodeBase64ToBitmap(it)
+                                        }
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = PoliceThemeColors.greenText, modifier = Modifier.size(14.dp))
+                                            if (vehBmp != null && vehPhoto != null) {
+                                                Image(
+                                                    bitmap = vehBmp.asImageBitmap(),
+                                                    contentDescription = veh,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(26.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable {
+                                                            viewedVehiclePhoto = "b64:${vehPhoto.photoBase64}" to "$stationCode • $veh"
+                                                        }
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Default.DirectionsCar,
+                                                    contentDescription = null,
+                                                    tint = PoliceThemeColors.greenText,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(veh, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            if (onUploadVehiclePhoto != null) {
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                IconButton(
+                                                    onClick = {
+                                                        uploadTargetPair = stationCode to veh
+                                                        vehiclePhotoPicker.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    modifier = Modifier.size(24.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.PhotoCamera,
+                                                        contentDescription = "Upload vehicle photo",
+                                                        tint = PoliceThemeColors.navyText,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(2.dp))
                                             IconButton(
                                                 onClick = {
                                                     onSaveStationVehicles(stationCode, vehicles.filterNot { it == veh })
@@ -215,6 +284,14 @@ fun MasterStationsVehiclesTab(
                 }
             }
         }
+    }
+
+    viewedVehiclePhoto?.let { (path, title) ->
+        PhotoViewerDialog(
+            photoPath = path,
+            title = title,
+            onDismiss = { viewedVehiclePhoto = null }
+        )
     }
 }
 
@@ -937,3 +1014,297 @@ fun MasterEmptyStateCard(message: String) {
         }
     }
 }
+
+private data class MasterPhotoGalleryEntry(
+    val key: String,
+    val category: String, // "AI", "WARRANT", "VEHICLE", "DUTY_MESS", "PROFILE"
+    val title: String,
+    val subtitle: String,
+    val stationCode: String,
+    val timestampMs: Long,
+    val photoSource: String, // "b64:..." or file path
+    val isWantedFlag: Boolean = false
+)
+
+@Composable
+fun MasterPhotosGalleryTab(
+    users: List<AppUser>,
+    warrantsWanted: List<WarrantWantedRecord>,
+    fieldInspections: List<FieldInspectionRecord>,
+    stationVehiclePhotos: List<StationVehiclePhoto>,
+    duties: List<DutyRecord>,
+    messRecords: List<MessRecord>,
+    selectedStationFilter: String
+) {
+    val usersByUid = remember(users) { users.associateBy { it.uid } }
+    var categoryFilter by remember { mutableStateOf("ALL") }
+    var openedPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val allEntries = remember(
+        users,
+        warrantsWanted,
+        fieldInspections,
+        stationVehiclePhotos,
+        duties,
+        messRecords,
+        selectedStationFilter
+    ) {
+        val list = mutableListOf<MasterPhotoGalleryEntry>()
+
+        fieldInspections.forEach { rec ->
+            if (rec.capturedPhotoBase64.isNotBlank()) {
+                val idPart = rec.extractedVehicleNumber.ifBlank { rec.extractedIdNumber }.ifBlank { rec.extractedName }
+                list.add(
+                    MasterPhotoGalleryEntry(
+                        key = "insp_${rec.id}",
+                        category = "AI",
+                        title = "AI පරීක්ෂණය (${rec.bestMatchPercentage}%) • ${idPart.ifBlank { rec.inspectionType }}",
+                        subtitle = "${rec.officerName.ifBlank { "Officer" }} | ${rec.aiDetailsSummary.take(80)}",
+                        stationCode = rec.oicStationCode,
+                        timestampMs = rec.createdAtMs,
+                        photoSource = "b64:${rec.capturedPhotoBase64}",
+                        isWantedFlag = rec.isWantedMatch || rec.bestMatchPercentage > 75
+                    )
+                )
+            }
+        }
+
+        warrantsWanted.forEach { w ->
+            if (w.photoBase64.isNotBlank()) {
+                list.add(
+                    MasterPhotoGalleryEntry(
+                        key = "war_${w.id}",
+                        category = "WARRANT",
+                        title = "${w.category}: ${w.targetName.ifBlank { w.title }}",
+                        subtitle = "ID/Plate: ${w.idNumber.ifBlank { w.vehicleNumber }.ifBlank { "-" }} • ${w.createdByName}",
+                        stationCode = w.oicStationCode,
+                        timestampMs = w.createdAtMs,
+                        photoSource = "b64:${w.photoBase64}",
+                        isWantedFlag = w.category != WarrantWantedRecord.CATEGORY_WARRANT
+                    )
+                )
+            }
+        }
+
+        stationVehiclePhotos.forEach { v ->
+            if (v.photoBase64.isNotBlank()) {
+                list.add(
+                    MasterPhotoGalleryEntry(
+                        key = "veh_${v.oicStationCode}_${v.vehicleNumber}",
+                        category = "VEHICLE",
+                        title = "වාහනය: ${v.vehicleNumber}",
+                        subtitle = "${v.oicStationCode} • එක් කළේ: ${v.uploadedByName.ifBlank { "Admin/OIC" }}",
+                        stationCode = v.oicStationCode,
+                        timestampMs = v.updatedAtMs,
+                        photoSource = "b64:${v.photoBase64}"
+                    )
+                )
+            }
+        }
+
+        duties.forEachIndexed { idx, d ->
+            val uName = usersByUid[d.officerId]?.displayName ?: d.officerId
+            if (!d.photoPath.isNullOrBlank() && File(d.photoPath).exists()) {
+                list.add(
+                    MasterPhotoGalleryEntry(
+                        key = "duty_ib_${d.id}_$idx",
+                        category = "DUTY_MESS",
+                        title = "IB පොත: $uName",
+                        subtitle = "${d.dutyNature} | IB ${d.ibPage}/${d.ibParagraph}",
+                        stationCode = d.oicStationCode,
+                        timestampMs = d.timestamp,
+                        photoSource = d.photoPath
+                    )
+                )
+            }
+            if (!d.scenePhotoPath.isNullOrBlank() && File(d.scenePhotoPath).exists()) {
+                list.add(
+                    MasterPhotoGalleryEntry(
+                        key = "duty_sc_${d.id}_$idx",
+                        category = "DUTY_MESS",
+                        title = "රාජකාරි ස්ථානය: $uName",
+                        subtitle = "${d.dutyNature} | ${d.vehicleNumber}",
+                        stationCode = d.oicStationCode,
+                        timestampMs = d.timestamp,
+                        photoSource = d.scenePhotoPath
+                    )
+                )
+            }
+        }
+
+        messRecords.forEachIndexed { idx, m ->
+            if (!m.photoPath.isNullOrBlank() && File(m.photoPath).exists()) {
+                val uName = usersByUid[m.officerId]?.displayName ?: m.officerId
+                list.add(
+                    MasterPhotoGalleryEntry(
+                        key = "mess_${m.id}_$idx",
+                        category = "DUTY_MESS",
+                        title = "මෙස් ඡායාරූපය: $uName",
+                        subtitle = "${m.date} (${m.mealType}) • LKR ${m.price}",
+                        stationCode = m.oicStationCode,
+                        timestampMs = m.createdAt?.toDate()?.time ?: m.timestamp,
+                        photoSource = m.photoPath
+                    )
+                )
+            }
+        }
+
+        users.forEach { u ->
+            if (u.profilePhotoBase64.isNotBlank()) {
+                list.add(
+                    MasterPhotoGalleryEntry(
+                        key = "prof_${u.uid}",
+                        category = "PROFILE",
+                        title = "${u.displayName} (${u.role})",
+                        subtitle = "${u.rank.ifBlank { "Officer" }} • ${u.badgeNumber.ifBlank { u.email }}",
+                        stationCode = u.oicStationCode.orEmpty(),
+                        timestampMs = u.updatedAt?.toDate()?.time ?: 0L,
+                        photoSource = "b64:${u.profilePhotoBase64}"
+                    )
+                )
+            }
+        }
+
+        list.filter { entry ->
+            selectedStationFilter == "ALL" || entry.stationCode.equals(selectedStationFilter, ignoreCase = true)
+        }.sortedByDescending { it.timestampMs }
+    }
+
+    val filteredEntries = remember(allEntries, categoryFilter) {
+        if (categoryFilter == "ALL") allEntries else allEntries.filter { it.category == categoryFilter }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        val cats = listOf(
+            "ALL" to "සියල්ල (${allEntries.size})",
+            "AI" to "AI පරීක්ෂණ (${allEntries.count { it.category == "AI" }})",
+            "WARRANT" to "වරෙන්තු / Wanted (${allEntries.count { it.category == "WARRANT" }})",
+            "VEHICLE" to "වාහන (${allEntries.count { it.category == "VEHICLE" }})",
+            "DUTY_MESS" to "රාජකාරි / මෙස් (${allEntries.count { it.category == "DUTY_MESS" }})",
+            "PROFILE" to "නිලධාරීන් (${allEntries.count { it.category == "PROFILE" }})"
+        )
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(cats) { (key, label) ->
+                FilterChip(
+                    selected = categoryFilter == key,
+                    onClick = { categoryFilter = key },
+                    label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+
+        if (filteredEntries.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                MasterEmptyStateCard("තෝරාගත් අංශයේ ඡායාරූප හමු නොවීය.")
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filteredEntries, key = { it.key }) { item ->
+                    val decodedBmp = remember(item.photoSource) {
+                        if (item.photoSource.startsWith("b64:")) {
+                            ProfilePhotoUtils.decodeBase64ToBitmap(item.photoSource.removePrefix("b64:"))
+                        } else null
+                    }
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (item.isWantedFlag) MasterCrimson.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (item.isWantedFlag) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openedPhoto = item.photoSource to item.title }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (decodedBmp != null) {
+                                Image(
+                                    bitmap = decodedBmp.asImageBitmap(),
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            } else {
+                                Image(
+                                    painter = rememberAsyncImagePainter(File(item.photoSource)),
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                if (item.isWantedFlag) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color(0xFFDC2626)
+                                    ) {
+                                        Text(
+                                            text = "WANTED ALERT",
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                }
+                                Text(
+                                    text = item.title,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.subtitle,
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${item.stationCode.ifBlank { "Global" }}${if (item.timestampMs > 0L) " • ${DateTimeUtils.formatFullDateTime(item.timestampMs)}" else ""}",
+                                    fontSize = 10.sp,
+                                    color = PoliceThemeColors.navyText
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ZoomIn,
+                                contentDescription = "View photo",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    openedPhoto?.let { (path, title) ->
+        PhotoViewerDialog(
+            photoPath = path,
+            title = title,
+            onDismiss = { openedPhoto = null }
+        )
+    }
+}
+

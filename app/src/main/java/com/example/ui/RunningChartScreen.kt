@@ -65,16 +65,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.Image
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.util.ProfilePhotoUtils
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -232,6 +236,7 @@ fun RunningChartCalculatorTab(
 
     val distinctVehicles by viewModel.distinctVehicles.collectAsStateWithLifecycle()
     val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
+    val stationVehiclePhotos by viewModel.stationVehiclePhotos.collectAsStateWithLifecycle()
     val allVehicles = remember(distinctVehicles, stationVehicles) {
         (stationVehicles + distinctVehicles).distinct()
     }
@@ -434,6 +439,37 @@ fun RunningChartCalculatorTab(
                             label = { Text(veh, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                         )
                     }
+                }
+            }
+            val selectedVehPhoto = remember(vehicleNumber, stationVehiclePhotos) {
+                stationVehiclePhotos.firstOrNull {
+                    it.vehicleNumber.equals(vehicleNumber.trim(), ignoreCase = true) && it.photoBase64.isNotBlank()
+                }
+            }
+            val selectedVehBmp = remember(selectedVehPhoto?.photoBase64) {
+                selectedVehPhoto?.photoBase64?.let { ProfilePhotoUtils.decodeBase64ToBitmap(it) }
+            }
+            if (selectedVehBmp != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Image(
+                        bitmap = selectedVehBmp.asImageBitmap(),
+                        contentDescription = vehicleNumber,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "$vehicleNumber වාහන ඡායාරූපය",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PoliceThemeColors.greenText
+                    )
                 }
             }
         }
@@ -971,6 +1007,7 @@ fun RunningChartHistoryTab(
         (stationVehicles + distinctVehicles).distinct()
     }
     val selectedFilter by viewModel.selectedVehicleFilter.collectAsStateWithLifecycle()
+    val stationVehiclePhotos by viewModel.stationVehiclePhotos.collectAsStateWithLifecycle()
 
     var recordToDelete by remember { mutableStateOf<RunningChartRecord?>(null) }
 
@@ -1009,6 +1046,32 @@ fun RunningChartHistoryTab(
                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                     )
+                )
+            }
+        }
+        val filteredVehBmp = remember(selectedFilter, stationVehiclePhotos) {
+            if (selectedFilter == "ALL") null
+            else stationVehiclePhotos.firstOrNull {
+                it.vehicleNumber.equals(selectedFilter, ignoreCase = true) && it.photoBase64.isNotBlank()
+            }?.photoBase64?.let { ProfilePhotoUtils.decodeBase64ToBitmap(it) }
+        }
+        if (filteredVehBmp != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    bitmap = filteredVehBmp.asImageBitmap(),
+                    contentDescription = selectedFilter,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "$selectedFilter ඡායාරූපය",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PoliceThemeColors.navyText
                 )
             }
         }

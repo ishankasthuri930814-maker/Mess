@@ -11,6 +11,7 @@ import com.example.data.DutyAssignment
 import com.example.data.DutyRecord
 import com.example.data.MessRecord
 import com.example.data.OfficerProfile
+import com.example.data.OfficialSearchedOfficer
 import com.example.data.PoliceContact
 import com.example.data.PoliceRepository
 import com.example.data.EmergencyAlert
@@ -95,6 +96,15 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import android.graphics.ImageDecoder
+import android.os.Build
+import com.example.data.FieldAnalysisUiResult
+import com.example.data.FieldInspectionRecord
+import com.example.data.SavedDutyLocation
+import com.example.data.StationVehiclePhoto
+import com.example.data.WarrantMatchCandidateResult
+import com.example.data.WarrantWantedRecord
+import com.example.util.PoliceAiAnalyzer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
@@ -614,7 +624,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         val user = _appUser.value ?: return
         LiveMonitorService.ensureStandbyIfOnDuty(context, user)
         val session = incomingMonitorSession.value ?: return
-        if (user.role == "OIC" || user.status != "APPROVED" || !user.isOnDuty || session.status == "ENDED") return
+        if (user.role == "OIC" || user.status != "APPROVED" || session.status == "ENDED") return
         if (LiveMonitorService.activeStreamingSessionId.value != session.sessionId) {
             LiveMonitorService.start(context, session)
         }
@@ -664,13 +674,13 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         _oicLiveMonitorSessionId.value = null
         _oicLiveMonitorTarget.value = targetOfficer
 
-        if (!targetOfficer.isOnDuty || targetOfficer.hideDutyStatus) {
+        if (targetOfficer.status != "APPROVED" || targetOfficer.hideDutyStatus) {
             if (!prevSid.isNullOrBlank()) {
                 viewModelScope.launch(Dispatchers.IO) {
                     repository.endAndCleanupLiveMonitorSession(prevSid)
                 }
             }
-            val msg = "නිලධාරියා ON DUTY සිටින විට පමණක් සජීවී කැමරා / ශ්‍රව්‍ය නිරීක්ෂණය කළ හැක."
+            val msg = "අනුමත නිලධාරියා පුරනය වී සිටින විට සජීවී කැමරා / ශ්‍රව්‍ය නිරීක්ෂණය කළ හැක."
             _oicLiveError.value = msg
             viewModelScope.launch { _userMessage.emit(msg) }
             return
@@ -679,7 +689,8 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         val cap = LiveMediaCodecUtils.resolveMonitorCapability(
             isOnDuty = targetOfficer.isOnDuty,
             hasCameraPermission = targetOfficer.hasCameraPermission,
-            hasMicPermission = targetOfficer.hasMicPermission
+            hasMicPermission = targetOfficer.hasMicPermission,
+            requireOnDuty = false
         )
         if (!cap.canStreamAny) {
             if (!prevSid.isNullOrBlank()) {
@@ -2554,6 +2565,7 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         targetType: String,
         targetUid: String = "",
         priority: String = "NORMAL",
+        attachmentUri: Uri? = null,
         onSuccess: () -> Unit = {},
         onError: () -> Unit = {}
     ) {
@@ -2563,27 +2575,58 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             return
         }
         viewModelScope.launch {
-            val stationCode = user.oicStationCode ?: ""
-            val result = repository.sendNotification(
-                title = title,
-                message = message,
-                senderName = user.displayName.ifBlank { user.email },
-                senderRole = user.role,
-                targetType = targetType,
-                targetStationCode = if (targetType == "STATION" || targetType == "USER") stationCode else "",
-                targetUid = if (targetType == "USER") targetUid else "",
-                priority = priority,
-                senderPhotoBase64 = user.profilePhotoBase64
-            )
-            if (result.isSuccess) {
-                _userMessage.emit("දැනුම්දීම සාර්ථකව යවන ලදී!")
-                onSuccess()
-            } else {
-                val errMsg = result.exceptionOrNull()?.localizedMessage ?: "දැනුම්දීම යැවීම අසාර්ථක විය."
+            try {
+                val prepared = if (attachmentUri != null) {
+                    prepareAttachmentBytes(attachmentUri)
+                } else {
+                    null
+                }
+                val attachType = when (prepared?.inferredType) {
+                    "IMAGE" -> "IMAGE"
+                    "PDF" -> "PDF"
+                    null -> "NONE"
+                    else -> "IMAGE"
+                }
+                val stationCode = user.oicStationCode ?: ""
+                val result = repository.sendNotification(
+                    title = title,
+                    message = message,
+                    senderName = user.displayName.ifBlank { user.email },
+                    senderRole = user.role,
+                    targetType = targetType,
+                    targetStationCode = if (targetType == "STATION" || targetType == "USER") stationCode else "",
+                    targetUid = if (targetType == "USER") targetUid else "",
+                    priority = priority,
+                    senderPhotoBase64 = user.profilePhotoBase64,
+                    attachmentBytes = prepared?.bytes,
+                    attachmentType = attachType,
+                    attachmentName = prepared?.fileName.orEmpty(),
+                    attachmentMimeType = prepared?.mimeType.orEmpty()
+                )
+                if (result.isSuccess) {
+                    _userMessage.emit("දැනුම්දීම සාර්ථකව යවන ලදී!")
+                    onSuccess()
+                } else {
+                    val errMsg = result.exceptionOrNull()?.localizedMessage ?: "දැනුම්දීම යැවීම අසාර්ථක විය."
+                    _userMessage.emit(errMsg)
+                    onError()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val errMsg = e.localizedMessage ?: "දැනුම්දීම යැවීම අසාර්ථක විය."
                 _userMessage.emit(errMsg)
                 onError()
             }
         }
+    }
+
+    fun getCachedNotificationAttachmentFile(notif: AppNotification): File? {
+        return repository.getCachedNotificationAttachmentFile(getApplication(), notif)
+    }
+
+    suspend fun resolveNotificationAttachmentFile(notif: AppNotification): Result<File> {
+        return repository.downloadNotificationAttachmentToCache(getApplication(), notif)
     }
 
     fun deleteNotification(notificationId: String) {
@@ -4886,7 +4929,45 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun addStationVehicle(vehicleNo: String) {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val stationVehiclePhotos: StateFlow<List<StationVehiclePhoto>> = _appUser.flatMapLatest { user ->
+        val station = user?.oicStationCode
+        if (user != null && user.uid.isNotBlank() && !station.isNullOrBlank()) {
+            repository.observeStationVehiclePhotos(station)
+        } else {
+            flow { emit(emptyList<StationVehiclePhoto>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private suspend fun decodeBitmapFromUri(uri: Uri, maxDim: Int = 1024): Bitmap? = withContext(Dispatchers.IO) {
+        val ctx = getApplication<Application>()
+        try {
+            val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val src = ImageDecoder.createSource(ctx.contentResolver, uri)
+                ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val largest = maxOf(info.size.width, info.size.height)
+                    if (largest > maxDim) {
+                        val scale = maxDim.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            (info.size.width * scale).toInt().coerceAtLeast(1),
+                            (info.size.height * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }
+            raw
+        } catch (e: Exception) {
+            Log.w("PoliceViewModel", "Failed decoding bitmap from uri", e)
+            null
+        }
+    }
+
+    fun addStationVehicle(vehicleNo: String, photoUri: Uri? = null) {
         val user = _appUser.value ?: return
         val station = user.oicStationCode?.trim()?.uppercase().orEmpty()
         val clean = vehicleNo.trim().uppercase()
@@ -4898,9 +4979,47 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 repository.saveStationVehicles(station, updated)
             }
             if (result.isSuccess) {
+                if (photoUri != null) {
+                    val bmp = decodeBitmapFromUri(photoUri, maxDim = 900)
+                    if (bmp != null) {
+                        val b64 = PoliceAiAnalyzer.encodeBitmapToCompactBase64(bmp, maxDim = 720, quality = 78)
+                        repository.saveStationVehiclePhoto(
+                            stationCode = station,
+                            vehicleNumber = clean,
+                            photoBase64 = b64,
+                            uploadedByName = user.displayName.ifBlank { user.email }
+                        )
+                    }
+                }
                 _userMessage.emit("වාහනය ($clean) ස්ථාන ලැයිස්තුවට එකතු කරන ලදී!")
             } else {
                 _userMessage.emit("වාහනය එකතු කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun uploadStationVehiclePhoto(vehicleNo: String, photoUri: Uri) {
+        val user = _appUser.value ?: return
+        val station = user.oicStationCode?.trim()?.uppercase().orEmpty()
+        val clean = vehicleNo.trim().uppercase()
+        if (station.isBlank() || clean.isBlank()) return
+        viewModelScope.launch {
+            val bmp = decodeBitmapFromUri(photoUri, maxDim = 900)
+            if (bmp == null) {
+                _userMessage.emit("වාහන ඡායාරූපය කියවිය නොහැක.")
+                return@launch
+            }
+            val b64 = PoliceAiAnalyzer.encodeBitmapToCompactBase64(bmp, maxDim = 720, quality = 78)
+            val res = repository.saveStationVehiclePhoto(
+                stationCode = station,
+                vehicleNumber = clean,
+                photoBase64 = b64,
+                uploadedByName = user.displayName.ifBlank { user.email }
+            )
+            if (res.isSuccess) {
+                _userMessage.emit("$clean වාහනයේ ඡායාරූපය සුරැකිණි!")
+            } else {
+                _userMessage.emit("ඡායාරූපය සුරැකීම අසාර්ථක විය.")
             }
         }
     }
@@ -4916,9 +5035,304 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
                 repository.saveStationVehicles(station, updated)
             }
             if (result.isSuccess) {
+                repository.deleteStationVehiclePhoto(station, vehicleNo)
                 _userMessage.emit("වාහනය ($vehicleNo) ලැයිස්තුවෙන් ඉවත් කරන ලදී")
             } else {
                 _userMessage.emit("වාහනය ඉවත් කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    // --- AI Warrants / Wanted Registry (30-Day Retention) & Real-Time Field Inspection ---
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeWarrantsWanted: StateFlow<List<WarrantWantedRecord>> = _appUser.flatMapLatest { user ->
+        if (user != null && user.uid.isNotBlank() && user.status == "APPROVED") {
+            repository.observeActiveWarrantsWanted()
+        } else {
+            flow { emit(emptyList<WarrantWantedRecord>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val fieldInspections: StateFlow<List<FieldInspectionRecord>> = _appUser.flatMapLatest { user ->
+        if (user != null && user.uid.isNotBlank() && user.status == "APPROVED") {
+            repository.observeFieldInspections(user.uid, user.oicStationCode, user.role)
+        } else {
+            flow { emit(emptyList<FieldInspectionRecord>()) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    private val _warrantAiSaving = MutableStateFlow(false)
+    val warrantAiSaving: StateFlow<Boolean> = _warrantAiSaving.asStateFlow()
+
+    private val _fieldAnalysisLoading = MutableStateFlow(false)
+    val fieldAnalysisLoading: StateFlow<Boolean> = _fieldAnalysisLoading.asStateFlow()
+
+    private val _latestFieldAnalysisResult = MutableStateFlow<FieldAnalysisUiResult?>(null)
+    val latestFieldAnalysisResult: StateFlow<FieldAnalysisUiResult?> = _latestFieldAnalysisResult.asStateFlow()
+
+    private val _fieldAnalysisError = MutableStateFlow<String?>(null)
+    val fieldAnalysisError: StateFlow<String?> = _fieldAnalysisError.asStateFlow()
+
+    fun clearFieldAnalysisState() {
+        _latestFieldAnalysisResult.value = null
+        _fieldAnalysisError.value = null
+    }
+
+    fun addWarrantWantedWithAi(
+        category: String,
+        title: String,
+        targetName: String,
+        idNumber: String,
+        vehicleNumber: String,
+        description: String,
+        photoUri: Uri?,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val user = _appUser.value
+        if (user == null || user.uid.isBlank()) {
+            onError("කරුණාකර පුරනය වන්න.")
+            return
+        }
+        if (title.isBlank() && targetName.isBlank() && idNumber.isBlank() && vehicleNumber.isBlank() && photoUri == null) {
+            onError("අවම වශයෙන් නමක්, අංකයක් හෝ ඡායාරූපයක් ඇතුළත් කරන්න.")
+            return
+        }
+
+        viewModelScope.launch {
+            _warrantAiSaving.value = true
+            try {
+                val bmp = photoUri?.let { decodeBitmapFromUri(it, maxDim = 1024) }
+                val photoB64 = bmp?.let { PoliceAiAnalyzer.encodeBitmapToCompactBase64(it, maxDim = 720, quality = 76) }.orEmpty()
+
+                val aiExtract = try {
+                    PoliceAiAnalyzer.analyzeWarrantOrWantedEntry(
+                        title = title,
+                        description = description,
+                        category = category,
+                        idHint = idNumber,
+                        plateHint = vehicleNumber,
+                        bitmap = bmp
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w("PoliceViewModel", "Warrant AI analysis fallback: ${e.message}")
+                    null
+                }
+
+                val resolvedName = targetName.trim().ifBlank { aiExtract?.extractedName.orEmpty() }
+                val resolvedTitle = title.trim().ifBlank {
+                    resolvedName.ifBlank {
+                        vehicleNumber.trim().ifBlank {
+                            idNumber.trim().ifBlank { "Wanted / Warrant Record" }
+                        }
+                    }
+                }
+                val resolvedId = PoliceAiAnalyzer.normalizeId(idNumber.ifBlank { aiExtract?.extractedIdNumber.orEmpty() })
+                val resolvedPlate = PoliceAiAnalyzer.normalizePlate(vehicleNumber.ifBlank { aiExtract?.extractedVehicleNumber.orEmpty() })
+
+                val record = WarrantWantedRecord(
+                    oicStationCode = user.oicStationCode?.trim()?.uppercase().orEmpty(),
+                    category = category,
+                    title = resolvedTitle,
+                    targetName = resolvedName,
+                    idNumber = resolvedId,
+                    vehicleNumber = resolvedPlate,
+                    description = description.trim(),
+                    aiExtractedSummary = aiExtract?.conciseSummary.orEmpty().ifBlank { description.trim() },
+                    aiVisualTraits = aiExtract?.visualTraits.orEmpty(),
+                    photoBase64 = photoB64,
+                    createdByUid = user.uid,
+                    createdByName = user.displayName.ifBlank { user.email },
+                    createdByRole = user.role,
+                    createdByPhotoBase64 = user.profilePhotoBase64,
+                    status = "ACTIVE"
+                )
+                val saveRes = repository.saveWarrantWantedRecord(record)
+                _warrantAiSaving.value = false
+                if (saveRes.isSuccess) {
+                    _userMessage.emit("🚨 AI විශ්ලේෂණය කර දින 30ක් සඳහා ගබඩා විය & සියලු නිලධාරීන්ට දැනුම් දෙන ලදී!")
+                    onSuccess()
+                } else {
+                    val err = resolveChatSendError(saveRes.exceptionOrNull())
+                    onError(err)
+                }
+            } catch (e: CancellationException) {
+                _warrantAiSaving.value = false
+                throw e
+            } catch (e: Exception) {
+                _warrantAiSaving.value = false
+                onError(e.localizedMessage ?: "AI වරෙන්තු ගබඩා කිරීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun toggleWarrantWantedStatus(record: WarrantWantedRecord) {
+        if (record.id.isBlank()) return
+        val next = if (record.status == "EXECUTED") "ACTIVE" else "EXECUTED"
+        viewModelScope.launch {
+            val res = repository.updateWarrantWantedStatus(record.id, next)
+            if (res.isSuccess) {
+                _userMessage.emit(
+                    if (next == "EXECUTED") "වරෙන්තුව ක්‍රියාත්මක කළ ලෙස සටහන් විය." else "වරෙන්තුව නැවත සක්‍රීය කෙරිණි."
+                )
+            }
+        }
+    }
+
+    fun deleteWarrantWantedRecord(record: WarrantWantedRecord) {
+        if (record.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteWarrantWantedRecord(record.id)
+            _userMessage.emit("AI වරෙන්තු / Wanted සටහන ඉවත් කරන ලදී.")
+        }
+    }
+
+    fun runFieldPhotoInspectionAndMatch(
+        photoUri: Uri,
+        modeHint: String,
+        onCompleted: (FieldAnalysisUiResult) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val user = _appUser.value
+        if (user == null || user.uid.isBlank()) {
+            onError("පරීක්ෂා කිරීමට පුරනය වී සිටිය යුතුය.")
+            return
+        }
+        viewModelScope.launch {
+            _fieldAnalysisLoading.value = true
+            _fieldAnalysisError.value = null
+            try {
+                val bmp = decodeBitmapFromUri(photoUri, maxDim = 1024)
+                if (bmp == null) {
+                    _fieldAnalysisLoading.value = false
+                    val msg = "ඡායාරූපය කියවිය නොහැක. කරුණාකර නැවත උත්සාහ කරන්න."
+                    _fieldAnalysisError.value = msg
+                    onError(msg)
+                    return@launch
+                }
+
+                val compactB64 = PoliceAiAnalyzer.encodeBitmapToCompactBase64(bmp, maxDim = 720, quality = 76)
+                val warrants = activeWarrantsWanted.value
+                val result = PoliceAiAnalyzer.analyzeFieldInspectionAndMatch(
+                    capturedBitmap = bmp,
+                    modeHint = modeHint,
+                    activeWarrants = warrants
+                )
+
+                val topMatch = result.matches.firstOrNull()
+                val myLoc = _myCurrentLocation.value
+                val inspection = FieldInspectionRecord(
+                    oicStationCode = user.oicStationCode?.trim()?.uppercase().orEmpty(),
+                    officerUid = user.uid,
+                    officerName = user.displayName.ifBlank { user.email },
+                    officerRank = user.rank,
+                    officerBadge = user.badgeNumber,
+                    inspectionType = if (modeHint == "VEHICLE" || result.subjectType == "VEHICLE") "VEHICLE" else "ID_OR_PERSON",
+                    capturedPhotoBase64 = compactB64,
+                    extractedIdNumber = result.extractedIdNumber,
+                    extractedName = result.extractedName,
+                    extractedVehicleNumber = result.extractedVehicleNumber,
+                    aiDetailsSummary = listOfNotNull(
+                        result.realTimeDetailsSummary.takeIf { it.isNotBlank() },
+                        result.vehicleDetails.takeIf { it.isNotBlank() },
+                        result.visualDescription.takeIf { it.isNotBlank() },
+                        result.riskIndicators.takeIf { it.isNotBlank() }?.let { "⚠️ $it" }
+                    ).joinToString("\n"),
+                    bestMatchWarrantId = topMatch?.warrant?.id.orEmpty(),
+                    bestMatchTitle = topMatch?.warrant?.let { it.targetName.ifBlank { it.title } }.orEmpty(),
+                    bestMatchPercentage = result.bestMatchPercentage,
+                    isWantedMatch = result.isWanted,
+                    matchReason = topMatch?.reason.orEmpty(),
+                    lat = myLoc?.first ?: 0.0,
+                    lng = myLoc?.second ?: 0.0
+                )
+                val saveRes = repository.saveFieldInspectionRecord(inspection)
+                val enriched = result.copy(savedInspectionId = saveRes.getOrNull().orEmpty())
+                _latestFieldAnalysisResult.value = enriched
+                _fieldAnalysisLoading.value = false
+
+                if (enriched.isWanted) {
+                    _userMessage.emit("🚨 අවවාදයයි: WANTED පුද්ගලයෙක් / වාහනයක් (${enriched.bestMatchPercentage}%) හඳුනාගැනිණි!")
+                } else {
+                    _userMessage.emit("සජීවී AI පරීක්ෂාව සම්පූර්ණයි (${enriched.bestMatchPercentage}% ගැළපුම)")
+                }
+                onCompleted(enriched)
+            } catch (e: CancellationException) {
+                _fieldAnalysisLoading.value = false
+                throw e
+            } catch (e: Exception) {
+                _fieldAnalysisLoading.value = false
+                val msg = e.localizedMessage ?: "AI විශ්ලේෂණය අසාර්ථක විය."
+                _fieldAnalysisError.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    // --- Saved Duty GPS Locations (Bookmarks + Google Maps Navigation) ---
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val savedDutyLocations: StateFlow<List<SavedDutyLocation>> = activeOfficerUid
+        .flatMapLatest { uid -> repository.observeSavedDutyLocations(uid) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    fun saveDutyLocationBookmark(
+        name: String,
+        note: String,
+        lat: Double? = null,
+        lng: Double? = null,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val user = _appUser.value
+        val uid = activeOfficerUid.value.ifBlank { user?.uid.orEmpty() }
+        if (uid.isBlank()) {
+            onError("පුරනය වී සිටිය යුතුය.")
+            return
+        }
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            onError("කරුණාකර ස්ථානයේ නම ඇතුළත් කරන්න.")
+            return
+        }
+        val currentLoc = _myCurrentLocation.value
+        val targetLat = lat ?: currentLoc?.first
+        val targetLng = lng ?: currentLoc?.second
+        if (targetLat == null || targetLng == null || (targetLat == 0.0 && targetLng == 0.0)) {
+            onError("වලංගු GPS ස්ථානයක් තවම හමු නොවීය. GPS refresh කර නැවත උත්සාහ කරන්න.")
+            return
+        }
+
+        viewModelScope.launch {
+            val res = repository.saveDutyLocation(
+                SavedDutyLocation(
+                    officerUid = uid,
+                    oicStationCode = user?.oicStationCode?.trim()?.uppercase().orEmpty(),
+                    name = cleanName,
+                    note = note.trim(),
+                    lat = targetLat,
+                    lng = targetLng
+                )
+            )
+            if (res.isSuccess) {
+                _userMessage.emit("📍 '$cleanName' ස්ථානය GPS සමඟ සුරැකිණි!")
+                onSuccess()
+            } else {
+                onError(res.exceptionOrNull()?.localizedMessage ?: "GPS ස්ථානය සුරැකීම අසාර්ථක විය.")
+            }
+        }
+    }
+
+    fun deleteDutyLocationBookmark(locationId: String) {
+        if (locationId.isBlank()) return
+        viewModelScope.launch {
+            val res = repository.deleteDutyLocation(locationId)
+            if (res.isSuccess) {
+                _userMessage.emit("සුරැකි GPS ස්ථානය ඉවත් කරන ලදී.")
             }
         }
     }
@@ -4946,6 +5360,15 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
 
     private val _isContactsLoading = MutableStateFlow(false)
     val isContactsLoading: StateFlow<Boolean> = _isContactsLoading.asStateFlow()
+
+    private val _searchedOfficers = MutableStateFlow<List<OfficialSearchedOfficer>>(emptyList())
+    val searchedOfficers: StateFlow<List<OfficialSearchedOfficer>> = _searchedOfficers.asStateFlow()
+
+    private val _isSearchingOfficers = MutableStateFlow(false)
+    val isSearchingOfficers: StateFlow<Boolean> = _isSearchingOfficers.asStateFlow()
+
+    private val _officerSearchError = MutableStateFlow<String?>(null)
+    val officerSearchError: StateFlow<String?> = _officerSearchError.asStateFlow()
 
     val filteredContacts: StateFlow<List<PoliceContact>> = combine(
         _rawContacts,
@@ -5865,8 +6288,8 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
         if (_rawContacts.value.isNotEmpty()) return
         viewModelScope.launch {
             _isContactsLoading.value = true
-            val offlineList = repository.loadOfflineContacts(context)
-            _rawContacts.value = offlineList
+            val cachedOrBundled = repository.loadOfflineContacts(context)
+            _rawContacts.value = cachedOrBundled
             _isContactsLoading.value = false
         }
     }
@@ -5874,16 +6297,45 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
     fun refreshContactsOnline(silent: Boolean = false) {
         viewModelScope.launch {
             _isContactsLoading.value = true
-            val onlineList = repository.fetchLiveGoogleSheetContacts()
-            if (onlineList != null && onlineList.isNotEmpty()) {
-                _rawContacts.value = onlineList
+            val current = _rawContacts.value
+            val result = repository.refreshContactsIfChanged(getApplication(), current)
+            if (result.contacts.isNotEmpty() && (result.hasChanges || current.isEmpty())) {
+                _rawContacts.value = result.contacts
                 if (!silent) {
-                    _userMessage.emit("දුරකථන නාමාවලිය සාර්ථකව යාවත්කාලීන විය (${onlineList.size} සබඳතා)")
+                    _userMessage.emit("වෙනස් වූ සබඳතා යාවත්කාලීන විය (${result.contacts.size} සබඳතා)")
                 }
             } else if (!silent) {
-                _userMessage.emit("මාර්ගගත යාවත්කාලීන කිරීම අසාර්ථක විය. නොබැඳි දත්ත භාවිතා කරයි.")
+                val msg = if (result.loadedFromCache) {
+                    "මාර්ගගත යාවත්කාලීන කිරීම අසාර්ථක විය. සුරැකි දත්ත භාවිතා කරයි."
+                } else {
+                    "දුරකථන නාමාවලිය දැනටමත් යාවත්කාලීනයි (වෙනස්කම් නොමැත)."
+                }
+                _userMessage.emit(msg)
             }
             _isContactsLoading.value = false
+        }
+    }
+
+    fun searchOfficialOfficers(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.length < 2) {
+            _officerSearchError.value = "අවම වශයෙන් අකුරු 2ක් ඇතුළත් කර සොයන්න."
+            _searchedOfficers.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _isSearchingOfficers.value = true
+            _officerSearchError.value = null
+            val res = repository.searchOfficialOfficers(clean)
+            _isSearchingOfficers.value = false
+            res.onSuccess { list ->
+                _searchedOfficers.value = list
+                if (list.isEmpty()) {
+                    _officerSearchError.value = "'$clean' සඳහා නිලධාරී දත්ත හමු නොවීය."
+                }
+            }.onFailure { err ->
+                _officerSearchError.value = err.localizedMessage ?: "සේවාදායක සෙවුම අසාර්ථක විය."
+            }
         }
     }
 
@@ -5995,6 +6447,46 @@ class PoliceViewModel(private val repository: PoliceRepository, application: App
             if (enabled) repository.observeAllStationVehiclesGlobal() else flow { emit(emptyMap()) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyMap())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllWarrantsWanted: StateFlow<List<WarrantWantedRecord>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllWarrantsWantedGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllFieldInspections: StateFlow<List<FieldInspectionRecord>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllFieldInspectionsGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val masterAllStationVehiclePhotos: StateFlow<List<StationVehiclePhoto>> = masterStreamGate
+        .flatMapLatest { enabled ->
+            if (enabled) repository.observeAllStationVehiclePhotosGlobal() else flow { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    fun masterUploadStationVehiclePhoto(stationCode: String, vehicleNumber: String, photoUri: Uri) {
+        val cleanSt = stationCode.trim().uppercase()
+        val cleanVeh = vehicleNumber.trim().uppercase()
+        if (cleanSt.isBlank() || cleanVeh.isBlank()) return
+        viewModelScope.launch {
+            val bmp = decodeBitmapFromUri(photoUri, maxDim = 900) ?: return@launch
+            val b64 = PoliceAiAnalyzer.encodeBitmapToCompactBase64(bmp, maxDim = 720, quality = 78)
+            val res = repository.saveStationVehiclePhoto(
+                stationCode = cleanSt,
+                vehicleNumber = cleanVeh,
+                photoBase64 = b64,
+                uploadedByName = "Master Control"
+            )
+            if (res.isSuccess) {
+                _userMessage.emit("$cleanSt - $cleanVeh වාහන ඡායාරූපය සුරැකිණි!")
+            }
+        }
+    }
 
     fun openMasterPasswordPrompt() {
         if (_isMasterAdminUnlocked.value) {

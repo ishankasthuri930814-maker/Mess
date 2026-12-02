@@ -101,6 +101,9 @@ fun DirectoryScreen(
     val searchQuery by viewModel.contactSearchQuery.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.contactFilter.collectAsStateWithLifecycle()
     val isLoading by viewModel.isContactsLoading.collectAsStateWithLifecycle()
+    val searchedOfficers by viewModel.searchedOfficers.collectAsStateWithLifecycle()
+    val isSearchingOfficers by viewModel.isSearchingOfficers.collectAsStateWithLifecycle()
+    val officerSearchError by viewModel.officerSearchError.collectAsStateWithLifecycle()
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
 
     LaunchedEffect(Unit) {
@@ -377,14 +380,15 @@ fun DirectoryScreen(
             }
         }
 
-        // 4. Filter Chips (All, Officers API, Station API, Sheet Contacts)
+        // 4. Filter Chips (All, Officers API, Station API, Sheet Contacts, Official Server Search)
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
                     "ALL" to "සම්පූර්ණ (All)",
+                    "SHEET" to "Sheet Contacts",
                     "OFFICERS_API" to "Officers API",
                     "STATION_API" to "Station API",
-                    "SHEET" to "Sheet Contacts"
+                    "SEARCH_API" to "නිලධාරී සෙවුම (API)"
                 ).forEach { (key, label) ->
                     item {
                         FilterChip(
@@ -394,60 +398,137 @@ fun DirectoryScreen(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                            )
+                            ),
+                            modifier = Modifier.testTag("dir_filter_${key.lowercase()}")
                         )
                     }
                 }
             }
         }
 
-        // Results count
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Directory Results (${contacts.size})",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                if (searchQuery.isNotBlank()) {
-                    Text(
-                        text = "Query: \"$searchQuery\"",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+        if (selectedFilter == "SEARCH_API") {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "නිල පොලිස් නිලධාරී සෙවුම (apps.police.lk/officers/search)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PoliceThemeColors.navyText
+                        )
+                        Text(
+                            text = "නම, නිල අංකය (Regimental No) හෝ හැඳුනුම්පත් අංකය ඉහත සෙවුම් කොටුවේ යොදා 'සොයන්න' ඔබන්න.",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { viewModel.searchOfficialOfficers(searchQuery) },
+                            enabled = !isSearchingOfficers && searchQuery.trim().length >= 2,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("official_officer_search_btn")
+                        ) {
+                            if (isSearchingOfficers) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("නිලධාරී දත්ත සොයන්න (Search API)")
+                            }
+                        }
+                        if (!officerSearchError.isNullOrBlank()) {
+                            Text(
+                                text = officerSearchError.orEmpty(),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             }
-        }
 
-        // 5. Contacts List Cards (Matching Screenshot 3 & 6)
-        if (contacts.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isLoading) "නාමාවලිය ලබාගනිමින් පවතී..." else "සෙවුමට ගැළපෙන සබඳතා හමු නොවීය",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            if (searchedOfficers.isEmpty() && !isSearchingOfficers) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "සේවාදායකයෙන් ප්‍රතිඵල ලබාගැනීමට ඉහත සෙවුම භාවිතා කරන්න.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            } else {
+                items(searchedOfficers, key = { "${it.registerId}_${it.nationalId}_${it.regimentalNumber}" }) { off ->
+                    OfficialSearchedOfficerCard(officer = off)
                 }
             }
         } else {
-            items(contacts.take(50)) { contact ->
-                PoliceContactCard(
-                    contact = contact,
-                    onCall = { makeCall(it) },
-                    onWhatsApp = { openWhatsApp(it) },
-                    onCopy = { label, num -> copyToClipboard(label, num) },
-                    onNavigate = { geo, addr -> openNavigation(geo, addr) }
-                )
+            // Results count
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Directory Results (${contacts.size})",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (searchQuery.isNotBlank()) {
+                        Text(
+                            text = "Query: \"$searchQuery\"",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            // 5. Contacts List Cards
+            if (contacts.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isLoading) "නාමාවලිය ලබාගනිමින් පවතී..." else "සෙවුමට ගැළපෙන සබඳතා හමු නොවීය",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                items(contacts.take(80)) { contact ->
+                    PoliceContactCard(
+                        contact = contact,
+                        onCall = { makeCall(it) },
+                        onWhatsApp = { openWhatsApp(it) },
+                        onCopy = { label, num -> copyToClipboard(label, num) },
+                        onNavigate = { geo, addr -> openNavigation(geo, addr) }
+                    )
+                }
             }
         }
     }
@@ -752,6 +833,86 @@ fun PoliceContactCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfficialSearchedOfficerCard(officer: com.example.data.OfficialSearchedOfficer) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = officer.name.ifBlank { "නම සඳහන් නැත" },
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (officer.rank.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = BadgeGold.copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = officer.rank,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PoliceThemeColors.goldText,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            if (officer.stationName.isNotBlank()) {
+                Text(
+                    text = "ස්ථානය: ${officer.stationName}",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = PoliceThemeColors.navyText
+                )
+            }
+            if (officer.regimentalNumber.isNotBlank() || officer.identityNumber.isNotBlank()) {
+                Text(
+                    text = listOfNotNull(
+                        officer.regimentalNumber.takeIf { it.isNotBlank() }?.let { "නිල අංකය: $it" },
+                        officer.identityNumber.takeIf { it.isNotBlank() }?.let { "ID: $it" }
+                    ).joinToString(" • "),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (officer.nationalId.isNotBlank()) {
+                Text(
+                    text = "NIC: ${officer.nationalId}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (officer.enlistDate.isNotBlank() || officer.reportedDate.isNotBlank()) {
+                Text(
+                    text = listOfNotNull(
+                        officer.enlistDate.takeIf { it.isNotBlank() }?.let { "බැඳුනු දිනය: $it" },
+                        officer.reportedDate.takeIf { it.isNotBlank() }?.let { "වාර්තා කළ දිනය: $it" }
+                    ).joinToString(" • "),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

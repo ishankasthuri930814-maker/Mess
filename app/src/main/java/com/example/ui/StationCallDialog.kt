@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -748,3 +749,160 @@ private fun CallControlButton(
         )
     }
 }
+
+@Composable
+fun QuickCallLauncherDialog(
+    viewModel: PoliceViewModel,
+    onDismiss: () -> Unit
+) {
+    val appUser by viewModel.appUser.collectAsStateWithLifecycle()
+    val stationUsers by viewModel.stationAllUsers.collectAsStateWithLifecycle()
+    val myUid = appUser?.uid.orEmpty()
+    val peers = remember(stationUsers, myUid) {
+        stationUsers
+            .filter { it.uid.isNotBlank() && it.uid != myUid && it.status == "APPROVED" && !it.hiddenFromStationLists }
+            .sortedBy { it.displayName }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Call, contentDescription = null, tint = Color(0xFF16A34A))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "ස්ථානීය ඇමතුම් (Audio / Video)",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "ඔබ පුරනය වී සිටින ඕනෑම අවස්ථාවක ස්ථානීය කණ්ඩායම් හෝ පෞද්ගලික හඬ/වීඩියෝ ඇමතුම් ලබා ගත හැක.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            viewModel.startGroupCall("AUDIO")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F766E)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("quick_group_audio_call_btn")
+                    ) {
+                        Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("කණ්ඩායම් හඬ", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            viewModel.startGroupCall("VIDEO")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("quick_group_video_call_btn")
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("කණ්ඩායම් වීඩියෝ", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+
+                if (peers.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        text = "පෞද්ගලික ඇමතුමක් තෝරන්න (${peers.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listItems(peers, key = { it.uid }) { peer ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    UserAvatar(
+                                        photoBase64 = peer.profilePhotoBase64,
+                                        displayName = peer.displayName,
+                                        size = 36.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = peer.displayName.ifBlank { peer.badgeNumber },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${peer.rank.ifBlank { peer.role }} • ${if (peer.isOnDuty) "ON DUTY" else "LOGGED IN"}",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            onDismiss()
+                                            viewModel.startPrivateCall(peer, "AUDIO")
+                                        },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = Color(0xFF0F766E))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            onDismiss()
+                                            viewModel.startPrivateCall(peer, "VIDEO")
+                                        },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = Color(0xFF7C3AED))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("වසන්න")
+            }
+        }
+    )
+}
+

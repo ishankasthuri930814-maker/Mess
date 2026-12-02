@@ -1,6 +1,14 @@
 package com.example.ui
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +30,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoDelete
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -44,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,12 +65,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,11 +83,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import com.example.data.AppNotification
 import com.example.data.AppUser
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
+import com.example.util.ChatAttachmentUtils
 import com.example.util.DateTimeUtils
+import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun NotificationBellButton(
@@ -207,8 +231,13 @@ fun LatestInAppNoticeBanner(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val bannerAttachSuffix = when {
+                    latest.hasAttachment() && latest.attachmentType == "PDF" -> " [PDF: ${latest.attachmentName.ifBlank { "Document" }}]"
+                    latest.hasAttachment() -> " [ඡායාරූපයක්]"
+                    else -> ""
+                }
                 Text(
-                    text = latest.message,
+                    text = "${latest.message}$bannerAttachSuffix",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -245,9 +274,42 @@ fun NotificationsInboxDialog(
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
     val myUid = appUser?.uid ?: ""
+    val coroutineScope = rememberCoroutineScope()
+
+    var attachVersion by remember { mutableIntStateOf(0) }
+    var autoAttemptedIds by remember { mutableStateOf(setOf<String>()) }
+    var downloadingId by remember { mutableStateOf<String?>(null) }
+    var openedImagePair by remember { mutableStateOf<Pair<File, String>?>(null) }
+    var openedPdfTriple by remember { mutableStateOf<Triple<File, String, Long>?>(null) }
+    var openErrorMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.markNotificationsAsRead()
+    }
+
+    fun openAttachment(notif: AppNotification) {
+        if (downloadingId == notif.id) return
+        openErrorMsg = null
+        coroutineScope.launch {
+            downloadingId = notif.id
+            val res = viewModel.resolveNotificationAttachmentFile(notif)
+            downloadingId = null
+            if (res.isSuccess) {
+                attachVersion++
+                val file = res.getOrThrow()
+                val title = notif.attachmentName.ifBlank { notif.title }
+                if (notif.attachmentType.equals("PDF", ignoreCase = true) ||
+                    notif.attachmentMimeType.equals("application/pdf", ignoreCase = true) ||
+                    file.name.endsWith(".pdf", ignoreCase = true)
+                ) {
+                    openedPdfTriple = Triple(file, title, notif.expiresAtMs)
+                } else {
+                    openedImagePair = file to title
+                }
+            } else {
+                openErrorMsg = res.exceptionOrNull()?.localizedMessage ?: "ගොනුව විවෘත කළ නොහැක."
+            }
+        }
     }
 
     AlertDialog(
@@ -265,11 +327,18 @@ fun NotificationsInboxDialog(
                         tint = PoliceThemeColors.navyText
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "දැනුම්දීම් (Notifications)",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column {
+                        Text(
+                            text = "දැනුම්දීම් (Notifications)",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "සියලු දැනුම්දීම් දින 2 කින් ස්වයංක්‍රීයව ඉවත් වේ",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         },
@@ -292,9 +361,18 @@ fun NotificationsInboxDialog(
                     ) {
                         Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("නව දැනුම්දීමක් යවන්න (Send Alert)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("ලිඛිත / ඡායාරූප / PDF දැනුම්දීමක් යවන්න", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                if (!openErrorMsg.isNullOrBlank()) {
+                    Text(
+                        text = openErrorMsg!!,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
                 }
 
                 if (notifications.isEmpty()) {
@@ -320,9 +398,27 @@ fun NotificationsInboxDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(notifications, key = { it.id.ifBlank { it.createdAtMs.toString() } }) { notif ->
+                            val cachedFile = remember(notif.id, attachVersion) {
+                                viewModel.getCachedNotificationAttachmentFile(notif)
+                            }
+                            LaunchedEffect(notif.id, cachedFile == null) {
+                                if (notif.hasAttachment() &&
+                                    notif.attachmentType.equals("IMAGE", ignoreCase = true) &&
+                                    cachedFile == null &&
+                                    notif.id.isNotBlank() &&
+                                    notif.id !in autoAttemptedIds
+                                ) {
+                                    autoAttemptedIds = autoAttemptedIds + notif.id
+                                    val res = viewModel.resolveNotificationAttachmentFile(notif)
+                                    if (res.isSuccess) attachVersion++
+                                }
+                            }
                             NotificationItemCard(
                                 notification = notif,
+                                cachedAttachmentFile = cachedFile,
+                                isDownloadingAttachment = downloadingId == notif.id,
                                 canDelete = notif.senderUid == myUid && notif.id.isNotBlank(),
+                                onOpenAttachment = { openAttachment(notif) },
                                 onDelete = { viewModel.deleteNotification(notif.id) }
                             )
                         }
@@ -336,12 +432,32 @@ fun NotificationsInboxDialog(
             }
         }
     )
+
+    openedImagePair?.let { (file, title) ->
+        PhotoViewerDialog(
+            photoPath = file.absolutePath,
+            title = title,
+            onDismiss = { openedImagePair = null }
+        )
+    }
+
+    openedPdfTriple?.let { (file, title, exp) ->
+        InAppPdfViewerDialog(
+            file = file,
+            title = title,
+            expiresAtMs = exp,
+            onDismiss = { openedPdfTriple = null }
+        )
+    }
 }
 
 @Composable
 private fun NotificationItemCard(
     notification: AppNotification,
+    cachedAttachmentFile: File?,
+    isDownloadingAttachment: Boolean,
     canDelete: Boolean,
+    onOpenAttachment: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isUrgent = notification.priority == "URGENT"
@@ -445,6 +561,70 @@ private fun NotificationItemCard(
                 lineHeight = 18.sp
             )
 
+            if (notification.hasAttachment()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val isPdf = notification.attachmentType.equals("PDF", ignoreCase = true) ||
+                    notification.attachmentMimeType.equals("application/pdf", ignoreCase = true)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isDownloadingAttachment) { onOpenAttachment() }
+                ) {
+                    Column {
+                        if (!isPdf && cachedAttachmentFile != null && cachedAttachmentFile.exists()) {
+                            Image(
+                                painter = rememberAsyncImagePainter(
+                                    ImageRequest.Builder(LocalContext.current)
+                                        .data(cachedAttachmentFile)
+                                        .crossfade(true)
+                                        .build()
+                                ),
+                                contentDescription = notification.attachmentName,
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 110.dp, max = 210.dp)
+                                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isDownloadingAttachment) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = if (isPdf) Icons.Default.PictureAsPdf else Icons.Default.Photo,
+                                    contentDescription = null,
+                                    tint = if (isPdf) Color(0xFFDC2626) else PoliceThemeColors.navyText,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = notification.attachmentName.ifBlank { if (isPdf) "PDF ලේඛනය" else "ඡායාරූපය" },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${ChatAttachmentUtils.formatFileSize(notification.attachmentSizeBytes)} • විවෘත කිරීමට ඔබන්න",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
@@ -465,7 +645,9 @@ private fun NotificationItemCard(
                     Text(
                         text = "යැවූයේ: ${notification.senderName.ifBlank { notification.senderRole }}",
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (timeMs > 0L) {
@@ -480,6 +662,19 @@ private fun NotificationItemCard(
     }
 }
 
+private fun queryUriDisplayName(context: Context, uri: Uri): String {
+    return try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx) else null
+            } else null
+        }
+    } catch (_: Exception) {
+        null
+    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SendNotificationDialog(
@@ -487,6 +682,10 @@ fun SendNotificationDialog(
     subordinates: List<AppUser>,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val appUser by viewModel.appUser.collectAsStateWithLifecycle()
+    val canSendAll = appUser?.role in listOf("OIC", "ADMIN_BRANCH", "MASTER_ADMIN")
+
     var title by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var targetType by remember { mutableStateOf("STATION") } // "STATION", "USER", "ALL"
@@ -495,8 +694,32 @@ fun SendNotificationDialog(
     var isUrgent by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
 
+    var selectedAttachmentUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedAttachmentLabel by remember { mutableStateOf("") }
+    var selectedAttachmentIsPdf by remember { mutableStateOf(false) }
+
+    val pickPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedAttachmentUri = uri
+            selectedAttachmentIsPdf = false
+            selectedAttachmentLabel = queryUriDisplayName(context, uri)
+        }
+    }
+
+    val pickPdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            selectedAttachmentUri = uri
+            selectedAttachmentIsPdf = true
+            selectedAttachmentLabel = queryUriDisplayName(context, uri)
+        }
+    }
+
     val canSend = title.isNotBlank() &&
-        message.isNotBlank() &&
+        (message.isNotBlank() || selectedAttachmentUri != null) &&
         !isSending &&
         (targetType != "USER" || selectedOfficer != null)
 
@@ -520,6 +743,31 @@ fun SendNotificationDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = PoliceThemeColors.navyText.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoDelete,
+                            contentDescription = null,
+                            tint = PoliceThemeColors.navyText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "ලිඛිත පණිවිඩ, ඡායාරූප හා PDF යැවිය හැක • දින 2 කින් ස්වයංක්‍රීයව ඉවත් වේ",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 Text(
                     text = "ලැබිය යුතු පිරිස තෝරන්න:",
                     fontSize = 12.sp,
@@ -541,13 +789,15 @@ fun SendNotificationDialog(
                         selected = targetType == "USER",
                         onClick = { targetType = "USER" },
                         enabled = subordinates.isNotEmpty(),
-                        label = { Text("නිලධාරියෙකුට", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
+                        label = { Text("සාමාජිකයෙකුට", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
                     )
-                    FilterChip(
-                        selected = targetType == "ALL",
-                        onClick = { targetType = "ALL" },
-                        label = { Text("සියලු දෙනාට", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
-                    )
+                    if (canSendAll) {
+                        FilterChip(
+                            selected = targetType == "ALL",
+                            onClick = { targetType = "ALL" },
+                            label = { Text("සියලු දෙනාට", fontSize = 11.5.sp, maxLines = 1, softWrap = false) }
+                        )
+                    }
                 }
 
                 if (targetType == "USER") {
@@ -618,26 +868,107 @@ fun SendNotificationDialog(
                 OutlinedTextField(
                     value = message,
                     onValueChange = { if (it.length <= 1000) message = it },
-                    label = { Text("පණිවිඩය (Message)") },
-                    placeholder = { Text("නිලධාරීන් වෙත දැනුම් දීමට අවශ්‍ය විස්තර මෙහි ලියන්න...") },
+                    label = { Text("ලිඛිත පණිවිඩය (Written Notice)") },
+                    placeholder = { Text("දැනුම් දීමට අවශ්‍ය විස්තර මෙහි ලියන්න...") },
                     minLines = 3,
                     maxLines = 5,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("notification_message_input")
                 )
+
+                // Photo & PDF attachment selectors
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            pickPhotoLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isSending,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("notification_pick_photo_btn")
+                    ) {
+                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ඡායාරූපයක්", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            pickPdfLauncher.launch(arrayOf("application/pdf"))
+                        },
+                        enabled = !isSending,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("notification_pick_pdf_btn")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFDC2626))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("PDF ගොනුවක්", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+
+                if (selectedAttachmentUri != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (selectedAttachmentIsPdf) Icons.Default.PictureAsPdf else Icons.Default.Photo,
+                                contentDescription = null,
+                                tint = if (selectedAttachmentIsPdf) Color(0xFFDC2626) else PoliceThemeColors.navyText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = selectedAttachmentLabel.ifBlank { "ඇමුණුම" },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    selectedAttachmentUri = null
+                                    selectedAttachmentLabel = ""
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     isSending = true
+                    val safeMsg = message.trim().ifBlank {
+                        if (selectedAttachmentIsPdf) "PDF ලේඛනය: ${selectedAttachmentLabel.ifBlank { title.trim() }}"
+                        else "ඡායාරූප දැනුම්දීම: ${selectedAttachmentLabel.ifBlank { title.trim() }}"
+                    }
                     viewModel.sendNotification(
                         title = title,
-                        message = message,
+                        message = safeMsg,
                         targetType = targetType,
                         targetUid = selectedOfficer?.uid ?: "",
                         priority = if (isUrgent) "URGENT" else "NORMAL",
+                        attachmentUri = selectedAttachmentUri,
                         onSuccess = {
                             isSending = false
                             onDismiss()
@@ -673,3 +1004,4 @@ fun SendNotificationDialog(
         }
     )
 }
+

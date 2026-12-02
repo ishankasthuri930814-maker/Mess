@@ -151,8 +151,30 @@
             "targetStationCode": "string",
             "targetUid": "string",
             "priority": "string",
+            "attachmentType": "string",
+            "attachmentName": "string",
+            "attachmentMimeType": "string",
+            "attachmentSizeBytes": "number",
+            "attachmentChunkCount": "number",
+            "expiresAtMs": "number",
             "createdAtMs": "number",
             "createdAt": "timestamp"
+          },
+          "subcollections": {
+            "chunks": {
+              "documents": {
+                "{chunkIndex}": {
+                  "fields": {
+                    "chunkIndex": "number",
+                    "senderUid": "string",
+                    "targetType": "string",
+                    "targetStationCode": "string",
+                    "targetUid": "string",
+                    "data": "string"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -489,6 +511,94 @@
             "oicStationCode": "string",
             "stationVehicles": "array",
             "updatedAt": "timestamp"
+          },
+          "subcollections": {
+            "photos": {
+              "documents": {
+                "{photoId}": {
+                  "fields": {
+                    "oicStationCode": "string",
+                    "vehicleNumber": "string",
+                    "photoBase64": "string",
+                    "uploadedByUid": "string",
+                    "uploadedByName": "string",
+                    "createdAtMs": "number",
+                    "updatedAtMs": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "warrants_wanted": {
+      "documents": {
+        "{recordId}": {
+          "fields": {
+            "oicStationCode": "string",
+            "category": "string",
+            "title": "string",
+            "targetName": "string",
+            "idNumber": "string",
+            "vehicleNumber": "string",
+            "description": "string",
+            "aiExtractedSummary": "string",
+            "aiVisualTraits": "string",
+            "photoBase64": "string",
+            "createdByUid": "string",
+            "createdByName": "string",
+            "createdByRole": "string",
+            "createdByPhotoBase64": "string",
+            "status": "string",
+            "createdAtMs": "number",
+            "expiresAtMs": "number",
+            "createdAt": "timestamp"
+          }
+        }
+      }
+    },
+    "field_inspections": {
+      "documents": {
+        "{recordId}": {
+          "fields": {
+            "oicStationCode": "string",
+            "officerUid": "string",
+            "officerName": "string",
+            "officerRank": "string",
+            "officerBadge": "string",
+            "inspectionType": "string",
+            "capturedPhotoBase64": "string",
+            "extractedIdNumber": "string",
+            "extractedName": "string",
+            "extractedVehicleNumber": "string",
+            "aiDetailsSummary": "string",
+            "bestMatchWarrantId": "string",
+            "bestMatchTitle": "string",
+            "bestMatchPercentage": "number",
+            "isWantedMatch": "boolean",
+            "matchReason": "string",
+            "lat": "number",
+            "lng": "number",
+            "createdAtMs": "number",
+            "expiresAtMs": "number",
+            "createdAt": "timestamp"
+          }
+        }
+      }
+    },
+    "saved_duty_locations": {
+      "documents": {
+        "{locId}": {
+          "fields": {
+            "officerUid": "string",
+            "oicStationCode": "string",
+            "name": "string",
+            "note": "string",
+            "lat": "number",
+            "lng": "number",
+            "createdAtMs": "number",
+            "createdAt": "timestamp"
           }
         }
       }

@@ -170,6 +170,65 @@ object MapMarkerBitmapHelper {
         return BitmapDrawable(context.resources, bitmap)
     }
 
+    fun createSavedBookmarkDrawable(context: Context, label: String): Drawable {
+        val density = context.resources.displayMetrics.density
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 8.5f * density
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val shortLabel = if (label.length > 15) label.take(14) + "…" else label.ifBlank { "Saved" }
+        val textWidth = textPaint.measureText(shortLabel)
+        val padH = (7f * density).toInt()
+        val pillWidth = maxOf((textWidth + padH * 2).toInt(), (46f * density).toInt())
+        val pillHeight = (16f * density).toInt()
+        val pinSize = (18f * density).toInt()
+        val totalWidth = maxOf(pillWidth, pinSize + (8f * density).toInt())
+        val totalHeight = pillHeight + pinSize + (6f * density).toInt()
+
+        val bitmap = Bitmap.createBitmap(totalWidth, totalHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val goldColor = Color.parseColor("#FACC15")
+        val darkBorder = Color.parseColor("#0F172A")
+        val pillLeft = (totalWidth - pillWidth) / 2f
+        val pillRect = RectF(pillLeft, 0f, pillLeft + pillWidth, pillHeight.toFloat())
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = goldColor }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = darkBorder
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * density
+        }
+        canvas.drawRoundRect(pillRect, 7f * density, 7f * density, bgPaint)
+        canvas.drawRoundRect(pillRect, 7f * density, 7f * density, strokePaint)
+
+        val textY = pillHeight / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+        val textX = totalWidth / 2f - textWidth / 2f
+        canvas.drawText(shortLabel, textX, textY, textPaint)
+
+        val cx = totalWidth / 2f
+        val cy = pillHeight + (3f * density) + pinSize / 2f
+        val r = pinSize / 2f
+        val starFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0D9488") }
+        val starBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f * density
+        }
+        canvas.drawCircle(cx, cy, r, starFill)
+        canvas.drawCircle(cx, cy, r - 1f * density, starBorder)
+
+        val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 9.5f * density
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val sy = cy - (starPaint.descent() + starPaint.ascent()) / 2f
+        canvas.drawText("★", cx, sy, starPaint)
+        return BitmapDrawable(context.resources, bitmap)
+    }
+
     fun getTrailColorForOfficer(officerId: String): Int {
         val palette = listOf(
             Color.parseColor("#2563EB"), // Blue

@@ -44,6 +44,7 @@ fun OfficerMapDialog(
     val activeRouteState by viewModel.activeRouteState.collectAsStateWithLifecycle()
     val selectedMapDate by viewModel.selectedMapDate.collectAsStateWithLifecycle()
     val isMultiDayShiftMode by viewModel.mapMultiDayShiftMode.collectAsStateWithLifecycle()
+    val savedDutyLocations by viewModel.savedDutyLocations.collectAsStateWithLifecycle()
 
     val isOic = appUser?.role == "OIC"
     val isInActiveTeam = !isOic && activeTeamSession?.status == "ACTIVE" && teamTeammates.isNotEmpty()
@@ -164,7 +165,12 @@ fun OfficerMapDialog(
                         onOpenEmergencySender = onOpenEmergencySender,
                         onStartLiveMonitor = if (isOic) { officer ->
                             viewModel.startOicLiveMonitor(officer)
-                        } else null
+                        } else null,
+                        savedLocations = savedDutyLocations,
+                        onSaveDutyLocation = { name, note, lat, lng ->
+                            viewModel.saveDutyLocationBookmark(name, note, lat, lng)
+                        },
+                        onDeleteDutyLocation = { viewModel.deleteDutyLocationBookmark(it) }
                     )
                 }
             }

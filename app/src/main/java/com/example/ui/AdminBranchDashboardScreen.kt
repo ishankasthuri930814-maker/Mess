@@ -69,9 +69,12 @@ import com.example.ui.theme.DutyOffOrange
 import com.example.ui.theme.PoliceNavyDark
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.data.StationVehiclePhoto
 import com.example.util.DateTimeUtils
 import com.example.util.DutySlotRules
 import com.example.util.PhoneActionButtons
+import com.example.util.ProfilePhotoUtils
 import com.example.util.ReserveHolderInfo
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -103,8 +106,10 @@ fun AdminBranchDashboardScreen(
     val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
     val pendingOpenNotificationsInbox by viewModel.pendingOpenNotificationsInbox.collectAsStateWithLifecycle()
     val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
+    val stationVehiclePhotos by viewModel.stationVehiclePhotos.collectAsStateWithLifecycle()
     val incomingMonitorSession by viewModel.incomingMonitorSession.collectAsStateWithLifecycle()
     val activeStreamingSessionId by com.example.streaming.LiveMonitorService.activeStreamingSessionId.collectAsStateWithLifecycle()
+    val isRouteMapDialogOpen by viewModel.isRouteMapDialogOpen.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -123,10 +128,10 @@ fun AdminBranchDashboardScreen(
         }
     }
 
-    LaunchedEffect(incomingMonitorSession?.sessionId, incomingMonitorSession?.status, appUser?.isOnDuty) {
+    LaunchedEffect(incomingMonitorSession?.sessionId, incomingMonitorSession?.status, appUser?.status) {
         val sess = incomingMonitorSession
         if (sess != null &&
-            appUser?.isOnDuty == true &&
+            appUser?.status == "APPROVED" &&
             (sess.status == "REQUESTED" || sess.status == "NEEDS_FOREGROUND") &&
             activeStreamingSessionId != sess.sessionId
         ) {
@@ -145,6 +150,8 @@ fun AdminBranchDashboardScreen(
     var isSendNotificationDialogOpen by remember { mutableStateOf(false) }
     var isBulletinDialogOpen by remember { mutableStateOf(false) }
     var isFieldToolkitOpen by remember { mutableStateOf(false) }
+    var isFieldAiInspectorOpen by remember { mutableStateOf(false) }
+    var isQuickCallDialogOpen by remember { mutableStateOf(false) }
 
     val adminPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -550,6 +557,16 @@ fun AdminBranchDashboardScreen(
                         }
                     }
                     IconButton(
+                        onClick = { isFieldAiInspectorOpen = true },
+                        modifier = Modifier.testTag("admin_ai_inspector_top_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoCamera,
+                            contentDescription = "AI ID / Vehicle Inspection",
+                            tint = Color(0xFF38BDF8)
+                        )
+                    }
+                    IconButton(
                         onClick = { isFieldToolkitOpen = true },
                         modifier = Modifier.testTag("admin_toolkit_top_btn")
                     ) {
@@ -574,6 +591,26 @@ fun AdminBranchDashboardScreen(
                         tint = Color(0xFFFCD34D),
                         onClick = { isNotificationsDialogOpen = true }
                     )
+                    IconButton(
+                        onClick = { isQuickCallDialogOpen = true },
+                        modifier = Modifier.testTag("admin_quick_call_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Call,
+                            contentDescription = "Station Call",
+                            tint = Color(0xFFFCD34D)
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.openRouteMapDialog() },
+                        modifier = Modifier.testTag("admin_map_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Map,
+                            contentDescription = "Live Map",
+                            tint = Color(0xFFFCD34D)
+                        )
+                    }
                     IconButton(
                         onClick = { isDirectoryOpen = true },
                         modifier = Modifier.testTag("admin_dir_btn")
@@ -613,7 +650,7 @@ fun AdminBranchDashboardScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             val activeMonitor = incomingMonitorSession
-            if (activeMonitor != null && activeMonitor.status != "ENDED" && appUser?.isOnDuty == true) {
+            if (activeMonitor != null && activeMonitor.status != "ENDED") {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -861,7 +898,9 @@ fun AdminBranchDashboardScreen(
                     4 -> {
                         StationVehiclesTabContent(
                             stationVehicles = stationVehicles,
-                            onAddVehicle = { viewModel.addStationVehicle(it) },
+                            stationVehiclePhotos = stationVehiclePhotos,
+                            onAddVehicle = { veh, photoUri -> viewModel.addStationVehicle(veh, photoUri) },
+                            onUploadVehiclePhoto = { veh, photoUri -> viewModel.uploadStationVehiclePhoto(veh, photoUri) },
                             onRemoveVehicle = { viewModel.removeStationVehicle(it) }
                         )
                     }
@@ -973,6 +1012,32 @@ fun AdminBranchDashboardScreen(
     if (isFieldToolkitOpen) {
         OfficerFieldToolkitDialog(
             onDismiss = { isFieldToolkitOpen = false }
+        )
+    }
+
+    if (isFieldAiInspectorOpen) {
+        FieldAiInspectorDialog(
+            viewModel = viewModel,
+            onOpenWarrantsBoard = {
+                isFieldAiInspectorOpen = false
+                isBulletinDialogOpen = true
+            },
+            onDismiss = { isFieldAiInspectorOpen = false }
+        )
+    }
+
+    if (isQuickCallDialogOpen) {
+        QuickCallLauncherDialog(
+            viewModel = viewModel,
+            onDismiss = { isQuickCallDialogOpen = false }
+        )
+    }
+
+    if (isRouteMapDialogOpen) {
+        OfficerMapDialog(
+            viewModel = viewModel,
+            onOpenEmergencySender = { isSendSosDialogOpen = true },
+            onDismiss = { viewModel.closeRouteMapDialog() }
         )
     }
 }
@@ -2208,11 +2273,32 @@ private fun AdminMetricCard(
 @Composable
 private fun StationVehiclesTabContent(
     stationVehicles: List<String>,
-    onAddVehicle: (String) -> Unit,
+    stationVehiclePhotos: List<StationVehiclePhoto>,
+    onAddVehicle: (String, Uri?) -> Unit,
+    onUploadVehiclePhoto: (String, Uri) -> Unit,
     onRemoveVehicle: (String) -> Unit
 ) {
     var vehicleInput by remember { mutableStateOf("") }
+    var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var targetVehicleForPhoto by remember { mutableStateOf<String?>(null) }
+    var viewedPhotoPair by remember { mutableStateOf<Pair<String, String>?>(null) }
     var vehicleToDelete by remember { mutableStateOf<String?>(null) }
+
+    val newPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) pendingPhotoUri = uri
+    }
+
+    val existingPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val veh = targetVehicleForPhoto
+        targetVehicleForPhoto = null
+        if (uri != null && !veh.isNullOrBlank()) {
+            onUploadVehiclePhoto(veh, uri)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -2264,7 +2350,7 @@ private fun StationVehiclesTabContent(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Station Fleet Vehicles",
+                                    text = "Station Fleet Vehicles & Photos",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2276,7 +2362,7 @@ private fun StationVehiclesTabContent(
                     }
 
                     Text(
-                        text = "මෙහි එකතු කරන වාහන නිලධාරීන් රාජකාරි වාර්තා කිරීමේදී හා ධාවන සටහන් (Running Chart) සැකසීමේදී තෝරාගත හැක. පවතින ධාවන සටහන් විස්තර වෙනස් නොවේ.",
+                        text = "මෙහි වාහන අංකය සමඟ ඡායාරූපයද එක් කළ හැක. රාජකාරි හා ධාවන සටහන් (Running Chart) වලදී ඡායාරූපය දිස්වේ.",
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2302,12 +2388,28 @@ private fun StationVehiclesTabContent(
                                 .testTag("admin_station_vehicle_input")
                         )
 
+                        IconButton(
+                            onClick = {
+                                newPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.testTag("admin_station_vehicle_photo_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoCamera,
+                                contentDescription = "Pick vehicle photo",
+                                tint = if (pendingPhotoUri != null) PoliceThemeColors.greenText else PoliceThemeColors.navyText
+                            )
+                        }
+
                         Button(
                             onClick = {
                                 val clean = vehicleInput.trim().uppercase()
                                 if (clean.isNotBlank()) {
-                                    onAddVehicle(clean)
+                                    onAddVehicle(clean, pendingPhotoUri)
                                     vehicleInput = ""
+                                    pendingPhotoUri = null
                                 }
                             },
                             enabled = vehicleInput.isNotBlank(),
@@ -2325,6 +2427,15 @@ private fun StationVehiclesTabContent(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("එකතු", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
+                    }
+
+                    if (pendingPhotoUri != null) {
+                        Text(
+                            text = "📷 වාහනයේ ඡායාරූපයක් තෝරා ඇත",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PoliceThemeColors.greenText
+                        )
                     }
                 }
             }
@@ -2362,6 +2473,14 @@ private fun StationVehiclesTabContent(
             }
         } else {
             items(stationVehicles, key = { it }) { veh ->
+                val vehPhoto = stationVehiclePhotos.firstOrNull {
+                    it.vehicleNumber.equals(veh, ignoreCase = true)
+                }
+                val vehBmp = remember(vehPhoto?.photoBase64) {
+                    vehPhoto?.photoBase64?.takeIf { it.isNotBlank() }?.let {
+                        ProfilePhotoUtils.decodeBase64ToBitmap(it)
+                    }
+                }
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -2379,18 +2498,30 @@ private fun StationVehiclesTabContent(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .background(PoliceNavyPrimary.copy(alpha = 0.1f), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DirectionsCar,
-                                    contentDescription = null,
-                                    tint = PoliceThemeColors.navyText,
-                                    modifier = Modifier.size(18.dp)
+                            if (vehBmp != null && vehPhoto != null) {
+                                Image(
+                                    bitmap = vehBmp.asImageBitmap(),
+                                    contentDescription = veh,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { viewedPhotoPair = veh to vehPhoto.photoBase64 }
                                 )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(PoliceNavyPrimary.copy(alpha = 0.1f), RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DirectionsCar,
+                                        contentDescription = null,
+                                        tint = PoliceThemeColors.navyText,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
@@ -2403,11 +2534,26 @@ private fun StationVehiclesTabContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "රාජකාරි හා ධාවන සටහන් සඳහා සක්‍රීයයි",
+                                    text = if (vehBmp != null) "ඡායාරූපය එක් කර ඇත • බැලීමට ඔබන්න" else "රාජකාරි හා ධාවන සටහන් සඳහා සක්‍රීයයි",
                                     fontSize = 11.sp,
                                     color = PoliceThemeColors.greenText
                                 )
                             }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                targetVehicleForPhoto = veh
+                                existingPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoCamera,
+                                contentDescription = "Upload photo for $veh",
+                                tint = PoliceThemeColors.navyText
+                            )
                         }
 
                         IconButton(
@@ -2426,6 +2572,14 @@ private fun StationVehiclesTabContent(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    viewedPhotoPair?.let { (vehTitle, photoB64) ->
+        PhotoViewerDialog(
+            photoPath = "b64:$photoB64",
+            title = vehTitle,
+            onDismiss = { viewedPhotoPair = null }
+        )
     }
 
     vehicleToDelete?.let { veh ->

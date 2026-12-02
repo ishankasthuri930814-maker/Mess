@@ -93,9 +93,20 @@ fun PhotoViewerDialog(
                         },
                     contentAlignment = Alignment.Center
                 ) {
+                    val modelData: Any = when {
+                        photoPath.startsWith("b64:") -> {
+                            val rawB64 = photoPath.removePrefix("b64:").substringAfter("base64,")
+                            try {
+                                android.util.Base64.decode(rawB64, android.util.Base64.DEFAULT)
+                            } catch (_: Exception) {
+                                ByteArray(0)
+                            }
+                        }
+                        else -> File(photoPath)
+                    }
                     SubcomposeAsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
-                            .data(File(photoPath))
+                            .data(modelData)
                             .crossfade(true)
                             .build(),
                         contentDescription = title,

@@ -22,6 +22,7 @@ import com.example.data.PrivateChatThread
 import com.example.data.StationBulletin
 import com.example.data.StationCallSession
 import com.example.data.StationChatMessage
+import com.example.data.WarrantWantedRecord
 import com.example.util.ChatSoundHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -54,6 +55,7 @@ class PoliceNotificationSyncService : Service() {
     private var bulletinsListener: ListenerRegistration? = null
     private var callsListener: ListenerRegistration? = null
     private var sosListener: ListenerRegistration? = null
+    private var wantedListener: ListenerRegistration? = null
 
     private val stationUserPhotos = ConcurrentHashMap<String, String>()
     private var groupBaselineLoaded = false
@@ -340,10 +342,12 @@ class PoliceNotificationSyncService : Service() {
                 }
             }
 
-        // 3. Notifications Inbox (ALL, USER, STATION)
+        // 3. Notifications Inbox (ALL, USER, STATION) - 48h auto-expiry
         val handleNotifSnapshot: (com.google.firebase.firestore.QuerySnapshot?) -> Unit = { snap ->
             if (snap != null) {
+                val now = System.currentTimeMillis()
                 val list = snap.toObjects(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .filter { !it.isExpired(now) }
                 val lastRead = NotificationWatermarkStore.getLastReadNotifMs(this, uid)
                 if (NotificationWatermarkStore.isActivelyViewingNotices(uid)) {
                     NotificationWatermarkStore.seedExistingIds(
@@ -351,12 +355,12 @@ class PoliceNotificationSyncService : Service() {
                         uid = uid,
                         bucket = NotificationWatermarkStore.BUCKET_NOTICE,
                         ids = list.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } },
-                        maxTsMs = list.maxOfOrNull { it.createdAt?.toDate()?.time ?: it.createdAtMs } ?: 0L
+                        maxTsMs = list.maxOfOrNull { it.effectiveCreatedMs() } ?: 0L
                     )
                 } else {
                     list.forEach { notif ->
                         if (notif.id.isBlank() || notif.senderUid == uid) return@forEach
-                        val ts = notif.createdAt?.toDate()?.time ?: notif.createdAtMs
+                        val ts = notif.effectiveCreatedMs()
                         if (NotificationWatermarkStore.tryClaimNotification(
                                 context = this,
                                 uid = uid,
@@ -369,10 +373,15 @@ class PoliceNotificationSyncService : Service() {
                             val senderPhoto = notif.senderPhotoBase64.ifBlank {
                                 stationUserPhotos[notif.senderUid].orEmpty()
                             }
+                            val attachPrefix = when (notif.attachmentType.uppercase()) {
+                                "IMAGE" -> "[🖼 ඡායාරූපය] "
+                                "PDF" -> "[📄 PDF] "
+                                else -> ""
+                            }
                             NotificationHelper.showSystemNotification(
                                 context = this,
                                 title = notif.title,
-                                body = "${notif.senderName}: ${notif.message}",
+                                body = "$attachPrefix${notif.senderName}: ${notif.message}",
                                 notificationId = notif.id.hashCode(),
                                 isUrgent = notif.priority == "URGENT",
                                 senderPhotoBase64 = senderPhoto
@@ -536,6 +545,40 @@ class PoliceNotificationSyncService : Service() {
                     }
                 }
             }
+
+        // 7. Real-time WANTED Person / Vehicle Broadcast Alerts
+        wantedListener = db.collection("warrants_wanted")
+            .whereEqualTo("status", "ACTIVE")
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val now = System.currentTimeMillis()
+                snap.documents.forEach { doc ->
+                    val record = doc.toObject(WarrantWantedRecord::class.java)?.copy(id = doc.id) ?: return@forEach
+                    if (record.id.isBlank() || record.createdByUid == uid) return@forEach
+                    if (record.isExpired(now)) return@forEach
+                    val ts = record.effectiveCreatedAtMs()
+                    if (NotificationWatermarkStore.tryClaimNotification(
+                            context = this,
+                            uid = uid,
+                            bucket = NotificationWatermarkStore.BUCKET_WANTED,
+                            itemId = record.id,
+                            itemTsMs = ts
+                        )
+                    ) {
+                        val broadcastType = if (record.category == WarrantWantedRecord.CATEGORY_WANTED_VEHICLE) "VEHICLE" else "PERSON"
+                        NotificationHelper.showWantedBroadcastNotification(
+                            context = this,
+                            recordId = record.id,
+                            targetType = broadcastType,
+                            subjectName = record.targetName.ifBlank { record.title },
+                            vehiclePlate = record.vehicleNumber,
+                            nicNumber = record.idNumber,
+                            postedByName = record.createdByName,
+                            photoBase64 = record.photoBase64
+                        )
+                    }
+                }
+            }
     }
 
     private fun notifyStationChatMessage(uid: String, stationCode: String, latest: StationChatMessage) {
@@ -584,6 +627,8 @@ class PoliceNotificationSyncService : Service() {
         callsListener = null
         sosListener?.remove()
         sosListener = null
+        wantedListener?.remove()
+        wantedListener = null
         boundUid = ""
         boundStation = ""
     }

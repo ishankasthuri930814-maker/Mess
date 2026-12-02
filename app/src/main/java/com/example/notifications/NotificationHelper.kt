@@ -401,4 +401,78 @@ object NotificationHelper {
         } catch (_: SecurityException) {
         }
     }
+
+    fun showWantedBroadcastNotification(
+        context: Context,
+        recordId: String,
+        targetType: String,
+        subjectName: String,
+        vehiclePlate: String,
+        nicNumber: String,
+        postedByName: String,
+        photoBase64: String = ""
+    ) {
+        createNotificationChannels(context)
+        if (!hasPostNotificationsPermission(context)) return
+
+        val notifId = ("wanted_$recordId").hashCode()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_bulletin_board", true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val subjectLabel = listOfNotNull(
+            subjectName.takeIf { it.isNotBlank() },
+            vehiclePlate.takeIf { it.isNotBlank() }?.let { "වාහන: $it" },
+            nicNumber.takeIf { it.isNotBlank() }?.let { "NIC: $it" }
+        ).joinToString(" • ").ifBlank { "සැකකරු / වාහනය" }
+
+        val title = if (targetType == "VEHICLE") {
+            "🚨 WANTED වාහන අනතුරු ඇඟවීම!"
+        } else {
+            "🚨 WANTED පුද්ගල / වරෙන්තු අනතුරු ඇඟවීම!"
+        }
+        val body = "$subjectLabel • ඇතුළත් කළේ: ${postedByName.ifBlank { "නිලධාරී" }}"
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID_EMERGENCY)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        val cleanB64 = photoBase64.removePrefix("b64:")
+        val decodedBitmap = try {
+            if (cleanB64.isNotBlank()) {
+                val raw = android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+
+        if (decodedBitmap != null) {
+            builder.setLargeIcon(decodedBitmap)
+            builder.setStyle(
+                NotificationCompat.BigPictureStyle()
+                    .bigPicture(decodedBitmap)
+                    .setSummaryText(body)
+            )
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        }
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+        }
+    }
 }

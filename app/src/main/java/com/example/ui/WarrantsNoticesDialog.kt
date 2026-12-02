@@ -42,6 +42,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.rememberAsyncImagePainter
 import com.example.data.StationBulletin
+import com.example.data.WarrantWantedRecord
 import com.example.ui.theme.BadgeGoldBright
 import com.example.ui.theme.DutyActiveGreen
 import com.example.ui.theme.DutyOffOrange
@@ -69,6 +70,8 @@ fun WarrantsNoticesDialog(
     val coroutineScope = rememberCoroutineScope()
 
     val bulletins by viewModel.stationBulletins.collectAsStateWithLifecycle()
+    val activeAiWarrants by viewModel.activeWarrantsWanted.collectAsStateWithLifecycle()
+    val warrantAiSaving by viewModel.warrantAiSaving.collectAsStateWithLifecycle()
     val bulletinError by viewModel.stationBulletinError.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.bulletinUploadProgress.collectAsStateWithLifecycle()
     val appUser by viewModel.appUser.collectAsStateWithLifecycle()
@@ -80,9 +83,12 @@ fun WarrantsNoticesDialog(
     val myUid = appUser?.uid.orEmpty()
     val isOic = appUser?.role == "OIC"
 
-    var selectedCategory by remember { mutableStateOf("ALL") }
+    var selectedCategory by remember { mutableStateOf("AI_WANTED") }
     var searchQuery by remember { mutableStateOf("") }
     var isComposerOpen by remember { mutableStateOf(false) }
+    var isAiWarrantComposerOpen by remember { mutableStateOf(false) }
+    var isFieldInspectorOpen by remember { mutableStateOf(false) }
+    var aiPhotoPreview by remember { mutableStateOf<Pair<String, String>?>(null) }
     var bulletinToDelete by remember { mutableStateOf<StationBulletin?>(null) }
     var downloadingBulletinId by remember { mutableStateOf<String?>(null) }
     var actionErrorMsg by remember { mutableStateOf<String?>(null) }
@@ -110,6 +116,18 @@ fun WarrantsNoticesDialog(
                 b.description.lowercase().contains(q) ||
                 b.senderName.lowercase().contains(q)
             catMatch && qMatch
+        }
+    }
+
+    val filteredAiWarrants = remember(activeAiWarrants, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        activeAiWarrants.filter { w ->
+            q.isBlank() ||
+                w.title.lowercase().contains(q) ||
+                w.targetName.lowercase().contains(q) ||
+                w.idNumber.lowercase().contains(q) ||
+                w.vehicleNumber.lowercase().contains(q) ||
+                w.aiExtractedSummary.lowercase().contains(q)
         }
     }
 
@@ -214,8 +232,26 @@ fun WarrantsNoticesDialog(
                             fontSize = 10.5.sp
                         )
                     }
+                    IconButton(
+                        onClick = { isFieldInspectorOpen = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_field_inspector_from_warrants_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DocumentScanner,
+                            contentDescription = "AI ක්ෂේත්‍ර පරීක්ෂාව",
+                            tint = BadgeGoldBright
+                        )
+                    }
                     Button(
-                        onClick = { isComposerOpen = true },
+                        onClick = {
+                            if (selectedCategory == "AI_WANTED") {
+                                isAiWarrantComposerOpen = true
+                            } else {
+                                isComposerOpen = true
+                            }
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BadgeGoldBright,
                             contentColor = PoliceNavyDark
@@ -284,7 +320,8 @@ fun WarrantsNoticesDialog(
                             val trafficCount = bulletins.count { it.category == StationBulletin.CATEGORY_TRAFFIC_ORDER }
 
                             val chips = listOf(
-                                "ALL" to "සියල්ල (${bulletins.size})",
+                                "AI_WANTED" to "🤖 AI Wanted/වරෙන්තු (${activeAiWarrants.size})",
+                                "ALL" to "පුවරුව (${bulletins.size})",
                                 StationBulletin.CATEGORY_WARRANT to "වරෙන්තු ($warrantCount)",
                                 StationBulletin.CATEGORY_IMPORTANT_NOTICE to "දැන්වීම් ($noticeCount)",
                                 StationBulletin.CATEGORY_MISSING_WANTED to "සොයන ($wantedCount)",
@@ -296,7 +333,7 @@ fun WarrantsNoticesDialog(
                                     onClick = { selectedCategory = key },
                                     label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = if (key == StationBulletin.CATEGORY_WARRANT) Color(0xFFDC2626) else PoliceNavyPrimary,
+                                        selectedContainerColor = if (key == StationBulletin.CATEGORY_WARRANT || key == "AI_WANTED") Color(0xFFDC2626) else PoliceNavyPrimary,
                                         selectedLabelColor = Color.White
                                     )
                                 )
@@ -327,7 +364,96 @@ fun WarrantsNoticesDialog(
                         }
                     }
 
-                    if (filteredBulletins.isEmpty()) {
+                    if (selectedCategory == "AI_WANTED") {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            item {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFFDC2626).copy(alpha = 0.08f)),
+                                    border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.45f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "AI වරෙන්තු / WANTED ගබඩාව (දින 30ක් සුරැකේ)",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.5.sp,
+                                            color = Color(0xFFB91C1C)
+                                        )
+                                        Text(
+                                            text = "OIC, Admin හෝ නිලධාරියෙකු මෙහි වරෙන්තු නමක්/ඡායාරූපයක් එක් කළ විට එය AI මගින් විශ්ලේෂණය වී මාසයක් ගබඩා වන අතර අනෙක් අයට Phone Notification යවයි.",
+                                            fontSize = 11.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { isAiWarrantComposerOpen = true },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("add_ai_warrant_btn")
+                                            ) {
+                                                Icon(Icons.Default.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("AI වරෙන්තු එක් කරන්න", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { isFieldInspectorOpen = true },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("open_ai_check_from_list_btn")
+                                            ) {
+                                                Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("සැක ID/වාහන සසඳන්න", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (filteredAiWarrants.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "සක්‍රීය AI වරෙන්තු හෝ WANTED දත්ත නොමැත.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(filteredAiWarrants, key = { it.id.ifBlank { it.createdAtMs.toString() } }) { rec ->
+                                    AiWarrantWantedCard(
+                                        record = rec,
+                                        canManage = isOic || rec.createdByUid == myUid,
+                                        onViewPhoto = {
+                                            if (rec.photoBase64.isNotBlank()) {
+                                                aiPhotoPreview = "b64:${rec.photoBase64}" to (rec.targetName.ifBlank { rec.title })
+                                            }
+                                        },
+                                        onToggleStatus = { viewModel.toggleWarrantWantedStatus(rec) },
+                                        onDelete = { viewModel.deleteWarrantWantedRecord(rec) }
+                                    )
+                                }
+                            }
+                        }
+                    } else if (filteredBulletins.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -437,6 +563,45 @@ fun WarrantsNoticesDialog(
                     Text("අවලංගු")
                 }
             }
+        )
+    }
+
+    if (isAiWarrantComposerOpen) {
+        AddAiWarrantWantedDialog(
+            isSaving = warrantAiSaving,
+            onDismiss = { isAiWarrantComposerOpen = false },
+            onSubmit = { category, title, targetName, idNum, plateNum, desc, uri, onErr ->
+                viewModel.addWarrantWantedWithAi(
+                    category = category,
+                    title = title,
+                    targetName = targetName,
+                    idNumber = idNum,
+                    vehicleNumber = plateNum,
+                    description = desc,
+                    photoUri = uri,
+                    onSuccess = {
+                        isAiWarrantComposerOpen = false
+                        selectedCategory = "AI_WANTED"
+                    },
+                    onError = onErr
+                )
+            }
+        )
+    }
+
+    if (isFieldInspectorOpen) {
+        FieldAiInspectorDialog(
+            viewModel = viewModel,
+            onOpenWarrantsBoard = { selectedCategory = "AI_WANTED" },
+            onDismiss = { isFieldInspectorOpen = false }
+        )
+    }
+
+    aiPhotoPreview?.let { (path, title) ->
+        PhotoViewerDialog(
+            photoPath = path,
+            title = title,
+            onDismiss = { aiPhotoPreview = null }
         )
     }
 
@@ -1117,6 +1282,340 @@ private fun PublishBulletinDialog(
                         Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("සියලු දෙනාටම Real-Time යවන්න", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiWarrantWantedCard(
+    record: WarrantWantedRecord,
+    canManage: Boolean,
+    onViewPhoto: () -> Unit,
+    onToggleStatus: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isExecuted = record.status == "EXECUTED"
+    val catLabel = when (record.category) {
+        WarrantWantedRecord.CATEGORY_WANTED_VEHICLE -> "WANTED වාහනය"
+        WarrantWantedRecord.CATEGORY_WANTED_PERSON -> "WANTED පුද්ගලයා"
+        else -> "වරෙන්තුව (WARRANT)"
+    }
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = if (!isExecuted) 1.5.dp else 1.dp,
+            color = if (!isExecuted) Color(0xFFDC2626).copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (record.photoBase64.isNotBlank()) {
+                    Base64ThumbnailImage(
+                        base64 = record.photoBase64,
+                        contentDescription = record.targetName.ifBlank { record.title },
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onViewPhoto() }
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isExecuted) DutyActiveGreen else Color(0xFFDC2626)
+                        ) {
+                            Text(
+                                text = if (isExecuted) "ක්‍රියාත්මකයි ✓" else catLabel,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = BadgeGoldBright.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = "දින ${record.remainingDays()} ඉතිරි",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PoliceThemeColors.navyText,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = record.targetName.ifBlank { record.title },
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val ids = listOfNotNull(
+                        record.idNumber.takeIf { it.isNotBlank() }?.let { "NIC/ID: $it" },
+                        record.vehicleNumber.takeIf { it.isNotBlank() }?.let { "වාහන: $it" }
+                    ).joinToString(" • ")
+                    if (ids.isNotBlank()) {
+                        Text(ids, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB91C1C))
+                    }
+                }
+            }
+            if (record.aiExtractedSummary.isNotBlank()) {
+                Text(
+                    text = "🤖 AI සාරාංශය: ${record.aiExtractedSummary}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            if (record.aiVisualTraits.isNotBlank()) {
+                Text(
+                    text = "ලක්ෂණ: ${record.aiVisualTraits}",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${record.createdByName} • ${DateTimeUtils.formatFullDateTime(record.effectiveCreatedAtMs())}",
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (canManage) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onToggleStatus) {
+                            Text(if (isExecuted) "නැවත සක්‍රීය" else "අත්අඩංගුවට ගත්තා", fontSize = 11.sp)
+                        }
+                        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddAiWarrantWantedDialog(
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (
+        category: String,
+        title: String,
+        targetName: String,
+        idNumber: String,
+        vehicleNumber: String,
+        description: String,
+        photoUri: Uri?,
+        onError: (String) -> Unit
+    ) -> Unit
+) {
+    val context = LocalContext.current
+    var category by remember { mutableStateOf(WarrantWantedRecord.CATEGORY_WANTED_PERSON) }
+    var targetName by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+    var idNumber by remember { mutableStateOf("") }
+    var vehicleNumber by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var formError by remember { mutableStateOf<String?>(null) }
+
+    fun createPhotoUri(): Uri {
+        val dir = File(context.cacheDir, "warrant_ai_tmp").apply { mkdirs() }
+        val file = File.createTempFile("warrant_", ".jpg", dir)
+        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) selectedUri = uri }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { ok -> if (ok && tempCameraUri != null) selectedUri = tempCameraUri }
+
+    val camPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val u = createPhotoUri()
+            tempCameraUri = u
+            cameraLauncher.launch(u)
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "AI වරෙන්තු / WANTED එක් කරන්න",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFFB91C1C)
+                )
+                Text(
+                    text = "ඡායාරූපය හා විස්තර AI මගින් විශ්ලේෂණය කර දින 30ක් සඳහා ගබඩා වේ & අනෙක් නිලධාරීන්ට real-time Phone Notification යවයි.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        WarrantWantedRecord.CATEGORY_WANTED_PERSON to "සොයන පුද්ගල",
+                        WarrantWantedRecord.CATEGORY_WANTED_VEHICLE to "සොයන වාහන",
+                        WarrantWantedRecord.CATEGORY_WARRANT to "වරෙන්තුව"
+                    ).forEach { (key, lbl) ->
+                        FilterChip(
+                            selected = category == key,
+                            onClick = { category = key },
+                            label = { Text(lbl, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                val u = createPhotoUri(); tempCameraUri = u; cameraLauncher.launch(u)
+                            } else {
+                                camPermLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("කැමරාව", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("ගැලරිය", fontSize = 12.sp)
+                    }
+                }
+
+                selectedUri?.let { uri ->
+                    Image(
+                        painter = rememberAsyncImagePainter(uri),
+                        contentDescription = "Selected photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+
+                OutlinedTextField(
+                    value = targetName,
+                    onValueChange = { targetName = it },
+                    label = { Text("පුද්ගලයාගේ නම / වරෙන්තු නම") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_warrant_name_input")
+                )
+                OutlinedTextField(
+                    value = idNumber,
+                    onValueChange = { idNumber = it.uppercase() },
+                    label = { Text("ජා.හැ. අංකය (NIC / Passport - තිබේ නම්)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_warrant_nic_input")
+                )
+                OutlinedTextField(
+                    value = vehicleNumber,
+                    onValueChange = { vehicleNumber = it.uppercase() },
+                    label = { Text("වාහන අංකය (Vehicle Plate - තිබේ නම්)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_warrant_plate_input")
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("වරෙන්තු අංකය / මාතෘකාව") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("විස්තර / වරද / රූප ලක්ෂණ") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (!formError.isNullOrBlank()) {
+                    Text(formError!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss, enabled = !isSaving) {
+                        Text("අවලංගු")
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = {
+                            formError = null
+                            onSubmit(category, title, targetName, idNumber, vehicleNumber, description, selectedUri) {
+                                formError = it
+                            }
+                        },
+                        enabled = !isSaving,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("ai_warrant_submit_btn")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("AI විශ්ලේෂණය වෙමින්...")
+                        } else {
+                            Text("AI විශ්ලේෂණය කර සුරකින්න")
+                        }
                     }
                 }
             }

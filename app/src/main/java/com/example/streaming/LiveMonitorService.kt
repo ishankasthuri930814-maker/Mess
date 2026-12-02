@@ -135,7 +135,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                             endedByOfficerSessionIds.add(sid)
                             markSessionEnded(sid)
                         }
-                        if (standbyIsOnDuty && standbyOfficerStatus == "APPROVED") {
+                        if (standbyOfficerStatus == "APPROVED" && standbyOfficerRole != "OIC") {
                             deactivateSessionToStandby()
                         } else {
                             stopMonitoringAndSelf()
@@ -168,7 +168,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                     endedByOfficerSessionIds.add(sid)
                     markSessionEnded(sid)
                 }
-                if (standbyIsOnDuty && standbyOfficerStatus == "APPROVED") {
+                if (standbyOfficerStatus == "APPROVED" && standbyOfficerRole != "OIC") {
                     deactivateSessionToStandby()
                     return START_STICKY
                 } else {
@@ -182,7 +182,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                 if (activeSessionId.isNotBlank() && (sid.isBlank() || sid == activeSessionId)) {
                     deactivateSessionToStandby()
                 }
-                return if (isForegroundEntered && standbyIsOnDuty) START_STICKY else START_NOT_STICKY
+                return if (isForegroundEntered && standbyOfficerStatus == "APPROVED" && standbyOfficerRole != "OIC") START_STICKY else START_NOT_STICKY
             }
         }
 
@@ -303,7 +303,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         loadStandbyStateFromPrefs()
-        if (!standbyIsOnDuty || standbyOfficerStatus != "APPROVED") {
+        if (standbyOfficerStatus != "APPROVED" || standbyOfficerRole == "OIC") {
             stopMonitoringAndSelf()
         }
         super.onTaskRemoved(rootIntent)
@@ -437,7 +437,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
             } catch (_: Exception) {
             }
 
-            if (isForegroundEntered && standbyIsOnDuty && standbyOfficerStatus == "APPROVED") {
+            if (isForegroundEntered && standbyOfficerStatus == "APPROVED" && standbyOfficerRole != "OIC") {
                 updateServiceNotification(buildStandbyNotification(standbyCamGranted, standbyMicGranted))
             } else {
                 stopMonitoringAndSelf()
@@ -466,7 +466,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                         .putString("cached_role", userRole)
                         .apply()
 
-                    if (!onDuty || userStatus != "APPROVED" || userRole != "OFFICER") {
+                    if (userStatus != "APPROVED" || userRole == "OIC") {
                         if (activeSessionId.isNotBlank()) {
                             markSessionEnded(activeSessionId)
                         }
@@ -480,7 +480,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                 .whereEqualTo("officerUid", officerUid)
                 .addSnapshotListener { snap, err ->
                     if (err != null || snap == null) return@addSnapshotListener
-                    if (!standbyIsOnDuty || standbyOfficerStatus != "APPROVED") return@addSnapshotListener
+                    if (standbyOfficerStatus != "APPROVED" || standbyOfficerRole == "OIC") return@addSnapshotListener
 
                     val now = System.currentTimeMillis()
                     val candidate = snap.documents.mapNotNull { doc ->
@@ -510,7 +510,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                 if (activeSessionId != sessionId) return@addSnapshotListener
 
                 if (snap == null || !snap.exists()) {
-                    if (standbyIsOnDuty && standbyOfficerStatus == "APPROVED") {
+                    if (standbyOfficerStatus == "APPROVED" && standbyOfficerRole != "OIC") {
                         deactivateSessionToStandby()
                     } else {
                         stopMonitoringAndSelf()
@@ -525,7 +525,7 @@ class LiveMonitorService : Service(), LifecycleOwner {
                 val now = System.currentTimeMillis()
 
                 if (status == "ENDED" || (expiresAtMs > 0L && now >= expiresAtMs)) {
-                    if (standbyIsOnDuty && standbyOfficerStatus == "APPROVED") {
+                    if (standbyOfficerStatus == "APPROVED" && standbyOfficerRole != "OIC") {
                         deactivateSessionToStandby()
                     } else {
                         stopMonitoringAndSelf()

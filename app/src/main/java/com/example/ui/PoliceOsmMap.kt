@@ -33,9 +33,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import com.example.data.AppUser
 import com.example.data.EmergencyAlert
 import com.example.data.LocationHistoryPoint
+import com.example.data.SavedDutyLocation
 import com.example.ui.theme.BadgeGoldBright
 import com.example.ui.theme.DutyActiveGreen
 import com.example.ui.theme.DutyOffOrange
@@ -89,6 +92,10 @@ private sealed class SelectedMapOverlay {
 
     data class EmergencyPin(
         val alert: EmergencyAlert
+    ) : SelectedMapOverlay()
+
+    data class SavedLocationPin(
+        val location: SavedDutyLocation
     ) : SelectedMapOverlay()
 }
 
@@ -150,6 +157,9 @@ fun PoliceLiveMapView(
     onOpenEmergencySender: (() -> Unit)? = null,
     onExpandFullscreen: (() -> Unit)? = null,
     onStartLiveMonitor: ((AppUser) -> Unit)? = null,
+    savedLocations: List<SavedDutyLocation> = emptyList(),
+    onSaveDutyLocation: ((name: String, note: String, lat: Double, lng: Double) -> Unit)? = null,
+    onDeleteDutyLocation: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -161,6 +171,8 @@ fun PoliceLiveMapView(
     var showTrailsAndStays by remember { mutableStateOf(true) }
     var followMyLocation by remember { mutableStateOf(false) }
     var selectedOverlay by remember { mutableStateOf<SelectedMapOverlay?>(null) }
+    var isSaveSpotDialogOpen by remember { mutableStateOf(false) }
+    var isSavedSpotsListOpen by remember { mutableStateOf(false) }
 
     val osmStandardSource = remember { createOsmStandardTileSource() }
     val osmClearSource = remember { createOsmHumanitarianTileSource() }
@@ -277,7 +289,12 @@ fun PoliceLiveMapView(
                 val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(label)})"))
                 context.startActivity(geoIntent)
             } catch (_: Exception) {
-                Toast.makeText(context, "බාහිර Navigation App එකක් විවෘත කළ නොහැක", Toast.LENGTH_SHORT).show()
+                try {
+                    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=$lat,$lng"))
+                    context.startActivity(webIntent)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Google Maps විවෘත කළ නොහැක", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -311,6 +328,9 @@ fun PoliceLiveMapView(
             if (it.lat != 0.0 || it.lng != 0.0) pts.add(GeoPoint(it.lat, it.lng))
         }
         emergencyAlerts.forEach {
+            if (it.lat != 0.0 || it.lng != 0.0) pts.add(GeoPoint(it.lat, it.lng))
+        }
+        savedLocations.forEach {
             if (it.lat != 0.0 || it.lng != 0.0) pts.add(GeoPoint(it.lat, it.lng))
         }
         myLocation?.let { pts.add(GeoPoint(it.first, it.second)) }
@@ -578,7 +598,24 @@ fun PoliceLiveMapView(
                     }
                 }
 
-                // 6. My Own Live GPS Dot + Accuracy Halo
+                // 6. Saved Duty GPS Bookmark Markers
+                savedLocations.forEach { spot ->
+                    if (spot.lat != 0.0 || spot.lng != 0.0) {
+                        val bookmarkMarker = Marker(view).apply {
+                            position = GeoPoint(spot.lat, spot.lng)
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                            icon = MapMarkerBitmapHelper.createSavedBookmarkDrawable(context, spot.name)
+                            title = spot.name
+                            setOnMarkerClickListener { _, _ ->
+                                selectedOverlay = SelectedMapOverlay.SavedLocationPin(spot)
+                                true
+                            }
+                        }
+                        view.overlays.add(bookmarkMarker)
+                    }
+                }
+
+                // 7. My Own Live GPS Dot + Accuracy Halo
                 myLocation?.let { (lat, lng) ->
                     val accMeters = (myLocationAccuracyMeters ?: 12f).coerceIn(4f, 85f).toDouble()
                     val accuracyCircle = Polygon(view).apply {
@@ -600,7 +637,7 @@ fun PoliceLiveMapView(
 
                 view.invalidate()
 
-                if (!hasDoneInitialFit && (visibleOfficers.isNotEmpty() || emergencyAlerts.isNotEmpty() || myLocation != null || activeRouteState != null)) {
+                if (!hasDoneInitialFit && (visibleOfficers.isNotEmpty() || emergencyAlerts.isNotEmpty() || savedLocations.isNotEmpty() || myLocation != null || activeRouteState != null)) {
                     hasDoneInitialFit = true
                     view.post { fitAllVisiblePoints() }
                 }
@@ -891,6 +928,39 @@ fun PoliceLiveMapView(
                 contentColor = PoliceNavyDark
             ) {
                 Icon(Icons.Default.Remove, contentDescription = "Zoom Out")
+            }
+            if (onSaveDutyLocation != null) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        onRefreshGps()
+                        isSaveSpotDialogOpen = true
+                    },
+                    containerColor = Color(0xFF0D9488),
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("map_save_gps_spot_btn")
+                ) {
+                    Icon(Icons.Default.BookmarkAdd, contentDescription = "Save Duty GPS Location")
+                }
+            }
+            if (savedLocations.isNotEmpty() || onSaveDutyLocation != null) {
+                BadgedBox(
+                    badge = {
+                        if (savedLocations.isNotEmpty()) {
+                            Badge(containerColor = PoliceNavyPrimary) {
+                                Text("${savedLocations.size}", color = Color.White, fontSize = 9.sp)
+                            }
+                        }
+                    }
+                ) {
+                    SmallFloatingActionButton(
+                        onClick = { isSavedSpotsListOpen = true },
+                        containerColor = BadgeGoldBright,
+                        contentColor = PoliceNavyDark,
+                        modifier = Modifier.testTag("map_saved_spots_btn")
+                    ) {
+                        Icon(Icons.Default.Bookmarks, contentDescription = "Saved Duty Spots")
+                    }
+                }
             }
             if (onExpandFullscreen != null) {
                 SmallFloatingActionButton(
@@ -1258,9 +1328,272 @@ fun PoliceLiveMapView(
                         // Selecting an SOS pin also starts navigation, handled above.
                     }
 
+                    is SelectedMapOverlay.SavedLocationPin -> {
+                        val loc = sel.location
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Bookmark,
+                                        contentDescription = null,
+                                        tint = Color(0xFF0D9488),
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = loc.name,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        if (loc.note.isNotBlank()) {
+                                            Text(
+                                                text = loc.note,
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = "GPS: ${String.format("%.5f", loc.lat)}, ${String.format("%.5f", loc.lng)}",
+                                            fontSize = 10.5.sp,
+                                            color = PoliceThemeColors.navyText
+                                        )
+                                    }
+                                    IconButton(onClick = { selectedOverlay = null }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Close")
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Button(
+                                        onClick = { openExternalNavigation(loc.lat, loc.lng, loc.name) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF0284C7),
+                                            contentColor = Color.White
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Google Map", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onNavigateToTarget(
+                                                MapNavigationTarget(
+                                                    title = loc.name,
+                                                    subtitle = loc.note.ifBlank { "සුරැකි රාජකාරි ස්ථානය" },
+                                                    lat = loc.lat,
+                                                    lng = loc.lng
+                                                )
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("මාර්ගය පෙන්වන්න", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                    if (onDeleteDutyLocation != null && loc.id.isNotBlank()) {
+                                        IconButton(
+                                            onClick = {
+                                                onDeleteDutyLocation(loc.id)
+                                                selectedOverlay = null
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete spot", tint = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     null -> Unit
                 }
             }
         }
+    }
+
+    if (isSaveSpotDialogOpen && onSaveDutyLocation != null) {
+        var spotName by remember { mutableStateOf("") }
+        var spotNote by remember { mutableStateOf("") }
+        val activeLat = myLocation?.first ?: mapView.mapCenter.latitude
+        val activeLng = myLocation?.second ?: mapView.mapCenter.longitude
+        val hasRealGps = myLocation != null
+
+        AlertDialog(
+            onDismissRequest = { isSaveSpotDialogOpen = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = Color(0xFF0D9488))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ස්ථානය සුරකින්න (Save GPS Spot)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PoliceThemeColors.navyText.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (hasRealGps) {
+                                "සජීවී GPS: ${String.format("%.5f", activeLat)}, ${String.format("%.5f", activeLng)}"
+                            } else {
+                                "සිතියම් මධ්‍යය: ${String.format("%.5f", activeLat)}, ${String.format("%.5f", activeLng)}"
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PoliceThemeColors.navyText,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = spotName,
+                        onValueChange = { if (it.length <= 120) spotName = it },
+                        label = { Text("ස්ථානයේ නම (Location Name)") },
+                        placeholder = { Text("උදා: මාර්ග බාධකය / පරීක්ෂණ ස්ථානය") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_gps_spot_name_input")
+                    )
+                    OutlinedTextField(
+                        value = spotNote,
+                        onValueChange = { if (it.length <= 280) spotNote = it },
+                        label = { Text("විස්තර / සටහන (Optional)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveDutyLocation(spotName.trim(), spotNote.trim(), activeLat, activeLng)
+                        isSaveSpotDialogOpen = false
+                    },
+                    enabled = spotName.isNotBlank(),
+                    modifier = Modifier.testTag("confirm_save_gps_spot_btn")
+                ) {
+                    Text("සුරකින්න")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { isSaveSpotDialogOpen = false }) {
+                    Text("අවලංගු කරන්න")
+                }
+            }
+        )
+    }
+
+    if (isSavedSpotsListOpen) {
+        AlertDialog(
+            onDismissRequest = { isSavedSpotsListOpen = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Bookmarks, contentDescription = null, tint = PoliceThemeColors.navyText)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("සුරැකි රාජකාරි ස්ථාන (${savedLocations.size})", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                if (savedLocations.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "තවම සුරැකි GPS ස්ථාන නොමැත.\nසිතියමේ 🔖+ බොත්තම ඔබා ස්ථාන සුරකින්න.",
+                            textAlign = TextAlign.Center,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(savedLocations, key = { it.id.ifBlank { "${it.lat}_${it.lng}_${it.name}" } }) { loc ->
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(loc.name, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    if (loc.note.isNotBlank()) {
+                                        Text(loc.note, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        text = "${String.format("%.5f", loc.lat)}, ${String.format("%.5f", loc.lng)}",
+                                        fontSize = 10.5.sp,
+                                        color = PoliceThemeColors.navyText
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { openExternalNavigation(loc.lat, loc.lng, loc.name) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Google Map", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                isSavedSpotsListOpen = false
+                                                mapView.controller.animateTo(GeoPoint(loc.lat, loc.lng), 17.5, 450L)
+                                                selectedOverlay = SelectedMapOverlay.SavedLocationPin(loc)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("සිතියමේ", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                        }
+                                        if (onDeleteDutyLocation != null && loc.id.isNotBlank()) {
+                                            IconButton(
+                                                onClick = { onDeleteDutyLocation(loc.id) },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete spot", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { isSavedSpotsListOpen = false }) {
+                    Text("වසන්න")
+                }
+            }
+        )
     }
 }

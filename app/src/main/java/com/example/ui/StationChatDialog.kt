@@ -137,6 +137,7 @@ fun StationChatDialog(
     var downloadingMessageId by remember { mutableStateOf<String?>(null) }
     var openedMedia by remember { mutableStateOf<OpenedChatMedia?>(null) }
     var cachedFilesVersion by remember { mutableIntStateOf(0) }
+    var autoAttemptedImageIds by remember { mutableStateOf(setOf<String>()) }
 
     val listState = rememberLazyListState()
     val voiceRecorder = remember(context) { VoiceRecorderController(context) }
@@ -598,6 +599,20 @@ fun StationChatDialog(
                             ) { msg ->
                                 val cachedFile = remember(msg.id, cachedFilesVersion) {
                                     viewModel.getCachedChatAttachmentFile(msg)
+                                }
+                                LaunchedEffect(msg.id, cachedFile == null) {
+                                    if (msg.messageType.equals("IMAGE", ignoreCase = true) &&
+                                        msg.hasAttachment() &&
+                                        cachedFile == null &&
+                                        msg.id.isNotBlank() &&
+                                        msg.id !in autoAttemptedImageIds
+                                    ) {
+                                        autoAttemptedImageIds = autoAttemptedImageIds + msg.id
+                                        val res = viewModel.resolveChatAttachmentFile(msg)
+                                        if (res.isSuccess) {
+                                            cachedFilesVersion++
+                                        }
+                                    }
                                 }
                                 val avatarB64 = msg.senderPhotoBase64.ifBlank {
                                     stationUserPhotoMap[msg.senderUid].orEmpty()
@@ -1062,10 +1077,10 @@ private fun ChatMessageBubble(
                                                     .build()
                                             ),
                                             contentDescription = message.attachmentName,
-                                            contentScale = ContentScale.Crop,
+                                            contentScale = ContentScale.FillWidth,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(170.dp)
+                                                .heightIn(min = 120.dp, max = 230.dp)
                                         )
                                     }
                                     Row(

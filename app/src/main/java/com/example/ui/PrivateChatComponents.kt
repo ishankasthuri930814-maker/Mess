@@ -388,6 +388,7 @@ fun PrivateChatConversationView(
     var downloadingMessageId by remember { mutableStateOf<String?>(null) }
     var openedMedia by remember { mutableStateOf<OpenedPrivateMedia?>(null) }
     var cachedFilesVersion by remember { mutableIntStateOf(0) }
+    var autoAttemptedImageIds by remember { mutableStateOf(setOf<String>()) }
 
     val listState = rememberLazyListState()
     val voiceRecorder = remember(context) { VoiceRecorderController(context) }
@@ -746,6 +747,20 @@ fun PrivateChatConversationView(
                         val isMine = msg.senderUid == myUid
                         val cachedFile = remember(msg.id, cachedFilesVersion) {
                             viewModel.getCachedChatAttachmentFile(msg.toStationChatMessageForCache())
+                        }
+                        LaunchedEffect(msg.id, cachedFile == null) {
+                            if (msg.messageType.equals("IMAGE", ignoreCase = true) &&
+                                msg.hasAttachment() &&
+                                cachedFile == null &&
+                                msg.id.isNotBlank() &&
+                                msg.id !in autoAttemptedImageIds
+                            ) {
+                                autoAttemptedImageIds = autoAttemptedImageIds + msg.id
+                                val res = viewModel.resolvePrivateAttachmentFile(msg)
+                                if (res.isSuccess) {
+                                    cachedFilesVersion++
+                                }
+                            }
                         }
                         val avatarPhoto = if (isMine) {
                             appUser?.profilePhotoBase64.orEmpty()
@@ -1135,10 +1150,10 @@ private fun PrivateChatMessageBubble(
                                                     .build()
                                             ),
                                             contentDescription = message.attachmentName,
-                                            contentScale = ContentScale.Crop,
+                                            contentScale = ContentScale.FillWidth,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(160.dp)
+                                                .heightIn(min = 120.dp, max = 220.dp)
                                         )
                                     }
                                     Row(

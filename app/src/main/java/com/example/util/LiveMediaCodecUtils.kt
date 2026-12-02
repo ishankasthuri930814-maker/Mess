@@ -69,9 +69,10 @@ object LiveMediaCodecUtils {
     fun resolveMonitorCapability(
         isOnDuty: Boolean,
         hasCameraPermission: Boolean,
-        hasMicPermission: Boolean
+        hasMicPermission: Boolean,
+        requireOnDuty: Boolean = false
     ): LiveMonitorCapability {
-        if (!isOnDuty) {
+        if (requireOnDuty && !isOnDuty) {
             return LiveMonitorCapability(canStreamVideo = false, canStreamAudio = false)
         }
         return LiveMonitorCapability(
@@ -87,8 +88,8 @@ object LiveMediaCodecUtils {
         hasCameraPermission: Boolean,
         hasMicPermission: Boolean
     ): StandbyForegroundPlan {
-        val eligibleOfficer = role == "OFFICER" && status == "APPROVED" && isOnDuty
-        if (!eligibleOfficer) {
+        val eligibleMember = (role == "OFFICER" || role == "ADMIN_BRANCH") && status == "APPROVED"
+        if (!eligibleMember) {
             return StandbyForegroundPlan(
                 shouldRunStandby = false,
                 useCameraType = false,

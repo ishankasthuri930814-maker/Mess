@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import com.example.ui.ExportReportDialog
+import com.example.ui.FieldAiInspectorDialog
 import com.example.ui.OfficerFieldToolkitDialog
 import com.example.ui.WarrantsNoticesDialog
 import androidx.compose.material3.Button
@@ -151,6 +152,8 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.PoliceNavyDark
 import com.example.ui.theme.PoliceNavyPrimary
 import com.example.ui.theme.PoliceThemeColors
+import com.example.ui.QuickCallLauncherDialog
+import com.example.util.configureAppCheck
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -165,6 +168,8 @@ import com.example.ui.LatestInAppNoticeBanner
 import com.example.ui.StationCallDialog
 import com.example.ui.StationChatDialog
 import com.example.ui.UserAvatar
+import androidx.compose.material.icons.filled.Call
+import com.example.ui.SendNotificationDialog
 import com.example.data.DutyAssignment
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.PaddingValues
@@ -204,6 +209,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleEmergencyIntent(intent)
         setContent {
@@ -353,12 +359,12 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
                         PoliceNotificationSyncService.startIfApproved(rootContext, u)
                     }
                     if (u != null &&
-                        u.role == "OFFICER" &&
-                        u.status == "APPROVED" &&
-                        u.isOnDuty
+                        u.role != "OIC" &&
+                        u.status == "APPROVED"
                     ) {
                         LiveMonitorService.ensureStandbyIfOnDuty(rootContext, u)
-                        if (!u.pauseLocationLogging &&
+                        if (u.isOnDuty &&
+                            !u.pauseLocationLogging &&
                             !u.hiddenOnMap &&
                             BackgroundLocationService.hasForegroundLocationPermission(rootContext)
                         ) {
@@ -666,9 +672,12 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
 
     var isExportReportDialogOpen by remember { mutableStateOf(false) }
     var isNotificationsDialogOpen by remember { mutableStateOf(false) }
+    var isSendNotificationDialogOpen by remember { mutableStateOf(false) }
+    var isQuickCallDialogOpen by remember { mutableStateOf(false) }
     var isChatDialogOpen by remember { mutableStateOf(false) }
     var isBulletinDialogOpen by remember { mutableStateOf(false) }
     var isFieldToolkitOpen by remember { mutableStateOf(false) }
+    var isFieldAiInspectorOpen by remember { mutableStateOf(false) }
     var isSendSosDialogOpen by remember { mutableStateOf(false) }
     var isMoreMenuExpanded by remember { mutableStateOf(false) }
     var showBgLocationDisclosureDialog by remember { mutableStateOf(false) }
@@ -687,6 +696,7 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
     val pendingOpenBulletinBoard by viewModel.pendingOpenBulletinBoard.collectAsStateWithLifecycle()
     val pendingOpenNotificationsInbox by viewModel.pendingOpenNotificationsInbox.collectAsStateWithLifecycle()
     val stationVehicles by viewModel.stationVehicles.collectAsStateWithLifecycle()
+    val stationVehiclePhotos by viewModel.stationVehiclePhotos.collectAsStateWithLifecycle()
     val unreadBulletinCount by viewModel.unreadBulletinCount.collectAsStateWithLifecycle()
     val nearbyEmergencyAlerts by viewModel.nearbyEmergencyAlerts.collectAsStateWithLifecycle()
     val myCurrentLocation by viewModel.myCurrentLocation.collectAsStateWithLifecycle()
@@ -722,10 +732,10 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
         }
     }
 
-    LaunchedEffect(incomingMonitorSession?.sessionId, incomingMonitorSession?.status, isOnDuty) {
+    LaunchedEffect(incomingMonitorSession?.sessionId, incomingMonitorSession?.status, appUser?.status) {
         val sess = incomingMonitorSession
         if (sess != null &&
-            isOnDuty &&
+            appUser?.status == "APPROVED" &&
             (sess.status == "REQUESTED" || sess.status == "NEEDS_FOREGROUND") &&
             activeStreamingSessionId != sess.sessionId
         ) {
@@ -745,7 +755,7 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         viewModel.syncMediaPermissions(context)
-        if (isOnDuty) {
+        if (appUser?.status == "APPROVED") {
             LiveMonitorService.ensureStandbyIfOnDuty(context, appUser)
             viewModel.activatePendingLiveMonitorFromForeground(context)
         }
@@ -797,9 +807,9 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
         }
     }
 
-    LaunchedEffect(isOnDuty) {
+    LaunchedEffect(isOnDuty, appUser?.status, appUser?.role) {
         viewModel.syncMediaPermissions(context)
-        if (isOnDuty) {
+        if (appUser?.status == "APPROVED" && appUser?.role != "OIC") {
             LiveMonitorService.ensureStandbyIfOnDuty(context, appUser)
         } else {
             LiveMonitorService.stopCompletely(context)
@@ -943,6 +953,18 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
                             )
                         }
 
+                        // Station Audio/Video Call shortcut in top bar
+                        IconButton(
+                            onClick = { isQuickCallDialogOpen = true },
+                            modifier = Modifier.testTag("officer_quick_call_top_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Call,
+                                contentDescription = "Station Call",
+                                tint = BadgeGold
+                            )
+                        }
+
                         // Chat Room shortcut in top bar
                         ChatTopBarButton(
                             unreadCount = unreadChatCount,
@@ -1011,6 +1033,20 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
                                     onClick = {
                                         isMoreMenuExpanded = false
                                         isBulletinDialogOpen = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("AI ක්ෂේත්‍ර පරීක්ෂාව (ID / වාහන)") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Security,
+                                            contentDescription = null,
+                                            tint = Color(0xFF0284C7)
+                                        )
+                                    },
+                                    onClick = {
+                                        isMoreMenuExpanded = false
+                                        isFieldAiInspectorOpen = true
                                     }
                                 )
                                 DropdownMenuItem(
@@ -1119,7 +1155,7 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
                 .background(MaterialTheme.colorScheme.background)
         ) {
             val activeMonitor = incomingMonitorSession
-            if (activeMonitor != null && activeMonitor.status != "ENDED" && isOnDuty) {
+            if (activeMonitor != null && activeMonitor.status != "ENDED") {
                 val streamModeText = when {
                     activeMonitor.status == "NEEDS_FOREGROUND" -> "සජීවී සම්බන්ධතාවය සූදානම් වෙමින් පවතී..."
                     activeMonitor.requestedCamera && activeMonitor.requestedAudio -> "කැමරාව සහ ශ්‍රව්‍ය විකාශනය වේ"
@@ -1216,6 +1252,7 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
                 notifications = notifications,
                 unreadCount = unreadNotifCount,
                 onOpenInbox = { isNotificationsDialogOpen = true },
+                onSendNotice = { isSendNotificationDialogOpen = true },
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             )
 
@@ -1252,7 +1289,8 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
                             onOpenMap = { viewModel.openRouteMapDialog() },
                             onOpenSos = { isSendSosDialogOpen = true },
                             onOpenBulletins = { isBulletinDialogOpen = true },
-                            onOpenFieldToolkit = { isFieldToolkitOpen = true }
+                            onOpenFieldToolkit = { isFieldToolkitOpen = true },
+                            onOpenAiInspector = { isFieldAiInspectorOpen = true }
                         )
 
                         Screen.DUTY -> DutyScreen(
@@ -1318,6 +1356,7 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
             currentUserUid = appUser?.uid ?: "",
             activeSingleSlotHolders = stationActiveSingleSlotHolders,
             stationVehicles = stationVehicles,
+            stationVehiclePhotos = stationVehiclePhotos,
             onVerifyAdminPasscode = { enteredPin -> viewModel.verifyAdminDailyPasscode(enteredPin) },
             onDismiss = {
                 isDutyDialogOpen = false
@@ -1402,8 +1441,26 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
     if (isNotificationsDialogOpen) {
         NotificationsInboxDialog(
             viewModel = viewModel,
-            isOic = false,
+            isOic = true,
+            onOpenSendDialog = { isSendNotificationDialogOpen = true },
             onDismiss = { isNotificationsDialogOpen = false }
+        )
+    }
+
+    if (isSendNotificationDialogOpen) {
+        val stationUsers by viewModel.stationAllUsers.collectAsStateWithLifecycle()
+        val myUid = appUser?.uid.orEmpty()
+        SendNotificationDialog(
+            viewModel = viewModel,
+            subordinates = stationUsers.filter { it.uid.isNotBlank() && it.uid != myUid && it.status == "APPROVED" },
+            onDismiss = { isSendNotificationDialogOpen = false }
+        )
+    }
+
+    if (isQuickCallDialogOpen) {
+        QuickCallLauncherDialog(
+            viewModel = viewModel,
+            onDismiss = { isQuickCallDialogOpen = false }
         )
     }
 
@@ -1471,6 +1528,17 @@ private fun MainPoliceContent(viewModel: PoliceViewModel, isDarkTheme: Boolean) 
     if (isFieldToolkitOpen) {
         OfficerFieldToolkitDialog(
             onDismiss = { isFieldToolkitOpen = false }
+        )
+    }
+
+    if (isFieldAiInspectorOpen) {
+        FieldAiInspectorDialog(
+            viewModel = viewModel,
+            onOpenWarrantsBoard = {
+                isFieldAiInspectorOpen = false
+                isBulletinDialogOpen = true
+            },
+            onDismiss = { isFieldAiInspectorOpen = false }
         )
     }
 

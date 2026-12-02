@@ -246,6 +246,12 @@ service cloud.firestore {
              (!('targetStationCode' in data) || data.targetStationCode is string) &&
              (!('targetUid' in data) || data.targetUid is string) &&
              data.priority in ['NORMAL', 'URGENT'] &&
+             (!('attachmentType' in data) || data.attachmentType in ['NONE', 'IMAGE', 'PDF']) &&
+             (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 200)) &&
+             (!('attachmentMimeType' in data) || (data.attachmentMimeType is string && data.attachmentMimeType.size() <= 120)) &&
+             (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is number && data.attachmentSizeBytes >= 0 && data.attachmentSizeBytes <= 10485760)) &&
+             (!('attachmentChunkCount' in data) || (data.attachmentChunkCount is number && data.attachmentChunkCount >= 0 && data.attachmentChunkCount <= 40)) &&
+             (!('expiresAtMs' in data) || data.expiresAtMs is number) &&
              data.createdAtMs is number &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -263,7 +269,43 @@ service cloud.firestore {
         incoming().senderUid == request.auth.uid &&
         isValidNotification(incoming()) &&
         (incoming().targetType != 'ALL' || isOIC() || isAdminBranch() || isMasterAdmin());
-      allow delete: if isSignedIn() && (resource.data.senderUid == request.auth.uid || isMasterAdmin());
+      allow delete: if isSignedIn() && (
+        resource.data.senderUid == request.auth.uid ||
+        isMasterAdmin() ||
+        (('expiresAtMs' in resource.data) &&
+         resource.data.expiresAtMs > 0 &&
+         resource.data.expiresAtMs <= request.time.toMillis() &&
+         (resource.data.targetType == 'ALL' ||
+          resource.data.targetUid == request.auth.uid ||
+          (resource.data.targetType == 'STATION' && isSameStationAsUser(resource.data.targetStationCode))))
+      );
+
+      match /chunks/{chunkIndex} {
+        allow read: if isSignedIn() && (
+          isMasterAdmin() ||
+          resource.data.targetType == 'ALL' ||
+          resource.data.senderUid == request.auth.uid ||
+          resource.data.targetUid == request.auth.uid ||
+          (resource.data.targetType == 'STATION' &&
+           isSameStationAsUser(resource.data.targetStationCode))
+        );
+        allow create: if isSignedIn() &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().targetType in ['ALL', 'STATION', 'USER'] &&
+          (incoming().targetType != 'ALL' || isOIC() || isAdminBranch() || isMasterAdmin()) &&
+          (!('targetStationCode' in incoming()) || incoming().targetStationCode is string) &&
+          (!('targetUid' in incoming()) || incoming().targetUid is string) &&
+          incoming().chunkIndex is number &&
+          incoming().chunkIndex >= 0 &&
+          incoming().chunkIndex < 40 &&
+          incoming().data is string &&
+          incoming().data.size() >= 1 &&
+          incoming().data.size() <= 750000;
+        allow delete: if isSignedIn() && (
+          resource.data.senderUid == request.auth.uid ||
+          isMasterAdmin()
+        );
+      }
     }
 
     function isValidDutyAssignment(data) {
@@ -785,6 +827,127 @@ service cloud.firestore {
                                isValidStationVehicles(incoming(), stationCode);
       allow delete: if isSignedIn() &&
                        (((isOIC() || isAdminBranch()) && isSameStationAsUser(stationCode)) || isMasterAdmin());
+
+      match /photos/{photoId} {
+        allow read: if isSignedIn() && (isSameStationAsUser(stationCode) || isMasterAdmin());
+        allow create, update: if isSignedIn() &&
+                                 incoming().uploadedByUid == request.auth.uid &&
+                                 incoming().oicStationCode == stationCode &&
+                                 incoming().vehicleNumber is string && incoming().vehicleNumber.size() >= 1 && incoming().vehicleNumber.size() <= 32 &&
+                                 incoming().photoBase64 is string && incoming().photoBase64.size() >= 1 && incoming().photoBase64.size() <= 350000 &&
+                                 (!('uploadedByName' in incoming()) || (incoming().uploadedByName is string && incoming().uploadedByName.size() <= 120)) &&
+                                 incoming().createdAtMs is number &&
+                                 incoming().updatedAtMs is number &&
+                                 (((isOIC() || isAdminBranch()) && isSameStationAsUser(stationCode)) || isMasterAdmin());
+        allow delete: if isSignedIn() &&
+                         (((isOIC() || isAdminBranch()) && isSameStationAsUser(stationCode)) || isMasterAdmin());
+      }
+    }
+
+    match /{path=**}/photos/{photoId} {
+      allow read: if isMasterAdmin();
+    }
+
+    function isValidWarrantWanted(data) {
+      return data.oicStationCode is string && data.oicStationCode.size() <= 64 &&
+             data.category in ['WARRANT', 'WANTED_PERSON', 'WANTED_VEHICLE'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             (!('targetName' in data) || (data.targetName is string && data.targetName.size() <= 120)) &&
+             (!('idNumber' in data) || (data.idNumber is string && data.idNumber.size() <= 32)) &&
+             (!('vehicleNumber' in data) || (data.vehicleNumber is string && data.vehicleNumber.size() <= 32)) &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+             (!('aiExtractedSummary' in data) || (data.aiExtractedSummary is string && data.aiExtractedSummary.size() <= 1000)) &&
+             (!('aiVisualTraits' in data) || (data.aiVisualTraits is string && data.aiVisualTraits.size() <= 600)) &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 350000)) &&
+             data.createdByUid is string &&
+             (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120)) &&
+             (!('createdByRole' in data) || data.createdByRole in ['OIC', 'OFFICER', 'ADMIN_BRANCH', 'MASTER_ADMIN']) &&
+             (!('createdByPhotoBase64' in data) || (data.createdByPhotoBase64 is string && data.createdByPhotoBase64.size() <= 160000)) &&
+             data.status in ['ACTIVE', 'EXECUTED'] &&
+             data.createdAtMs is number &&
+             data.expiresAtMs is number &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    match /warrants_wanted/{recordId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+                       incoming().createdByUid == request.auth.uid &&
+                       isValidWarrantWanted(incoming());
+      allow update: if isSignedIn() &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       (isMasterAdmin() ||
+                        existing().createdByUid == request.auth.uid ||
+                        ((isOIC() || isAdminBranch()) && isSameStationAsUser(existing().oicStationCode))) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+                       incoming().status in ['ACTIVE', 'EXECUTED'];
+      allow delete: if isSignedIn() && (
+                       isMasterAdmin() ||
+                       resource.data.createdByUid == request.auth.uid ||
+                       ((isOIC() || isAdminBranch()) && isSameStationAsUser(resource.data.oicStationCode))
+                    );
+    }
+
+    function isValidFieldInspection(data) {
+      return data.oicStationCode is string && data.oicStationCode.size() <= 64 &&
+             data.officerUid is string &&
+             (!('officerName' in data) || (data.officerName is string && data.officerName.size() <= 120)) &&
+             (!('officerRank' in data) || (data.officerRank is string && data.officerRank.size() <= 64)) &&
+             (!('officerBadge' in data) || (data.officerBadge is string && data.officerBadge.size() <= 40)) &&
+             data.inspectionType in ['ID_OR_PERSON', 'VEHICLE'] &&
+             (!('capturedPhotoBase64' in data) || (data.capturedPhotoBase64 is string && data.capturedPhotoBase64.size() <= 350000)) &&
+             (!('extractedIdNumber' in data) || (data.extractedIdNumber is string && data.extractedIdNumber.size() <= 32)) &&
+             (!('extractedName' in data) || (data.extractedName is string && data.extractedName.size() <= 120)) &&
+             (!('extractedVehicleNumber' in data) || (data.extractedVehicleNumber is string && data.extractedVehicleNumber.size() <= 32)) &&
+             (!('aiDetailsSummary' in data) || (data.aiDetailsSummary is string && data.aiDetailsSummary.size() <= 1500)) &&
+             (!('bestMatchWarrantId' in data) || data.bestMatchWarrantId is string) &&
+             (!('bestMatchTitle' in data) || (data.bestMatchTitle is string && data.bestMatchTitle.size() <= 160)) &&
+             data.bestMatchPercentage is number && data.bestMatchPercentage >= 0 && data.bestMatchPercentage <= 100 &&
+             data.isWantedMatch is bool &&
+             (!('matchReason' in data) || (data.matchReason is string && data.matchReason.size() <= 400)) &&
+             (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+             (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+             data.createdAtMs is number &&
+             data.expiresAtMs is number &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    match /field_inspections/{recordId} {
+      allow read: if isSignedIn() && (
+                     isMasterAdmin() ||
+                     resource.data.officerUid == request.auth.uid ||
+                     ((isOIC() || isAdminBranch()) && isSameStationAsUser(resource.data.oicStationCode))
+                  );
+      allow create: if isSignedIn() &&
+                       incoming().officerUid == request.auth.uid &&
+                       isValidFieldInspection(incoming());
+      allow delete: if isSignedIn() && (
+                       isMasterAdmin() ||
+                       resource.data.officerUid == request.auth.uid
+                    );
+    }
+
+    function isValidSavedDutyLocation(data) {
+      return data.officerUid is string &&
+             (!('oicStationCode' in data) || (data.oicStationCode is string && data.oicStationCode.size() <= 64)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+             data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+             data.createdAtMs is number &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    match /saved_duty_locations/{locId} {
+      allow read: if isSignedIn() && (resource.data.officerUid == request.auth.uid || isMasterAdmin());
+      allow create: if isSignedIn() &&
+                       incoming().officerUid == request.auth.uid &&
+                       isValidSavedDutyLocation(incoming());
+      allow update: if isSignedIn() &&
+                       existing().officerUid == request.auth.uid &&
+                       incoming().officerUid == existing().officerUid &&
+                       isValidSavedDutyLocation(incoming());
+      allow delete: if isSignedIn() && (resource.data.officerUid == request.auth.uid || isMasterAdmin());
     }
 
     match /master_control_sessions/{uid} {

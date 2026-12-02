@@ -1413,6 +1413,235 @@ test("Master Control: wrong passkey fails, Ishan1993 unlocks cross-station contr
   );
 });
 
+test("Notification attachments and chunks respect station isolation and expiry deletion", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("oic_col").set({
+      uid: "oic_col", displayName: "OIC Colombo", email: "oic@police.lk",
+      role: "OIC", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("pc_col").set({
+      uid: "pc_col", displayName: "PC Colombo", email: "pccol@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("pc_knd").set({
+      uid: "pc_knd", displayName: "PC Kandy", email: "pcknd@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-KND-9999"
+    });
+  });
+
+  const oicColDb = testEnv.authenticatedContext("oic_col").firestore();
+  const pcColDb = testEnv.authenticatedContext("pc_col").firestore();
+  const pcKndDb = testEnv.authenticatedContext("pc_knd").firestore();
+  const now = Date.now();
+  const pastTs = new Date(now - 1000);
+
+  await assertSucceeds(
+    oicColDb.collection("notifications").doc("n_pdf_1").collection("chunks").doc("0000").set({
+      chunkIndex: 0,
+      senderUid: "oic_col",
+      targetType: "STATION",
+      targetStationCode: "OIC-COL-1001",
+      targetUid: "",
+      data: "JVBERi0xLjQgc2FtcGxl"
+    })
+  );
+  await assertSucceeds(
+    oicColDb.collection("notifications").doc("n_pdf_1").set({
+      title: "Circular PDF",
+      message: "Read attached circular",
+      senderUid: "oic_col",
+      senderName: "OIC Colombo",
+      senderRole: "OIC",
+      targetType: "STATION",
+      targetStationCode: "OIC-COL-1001",
+      targetUid: "",
+      priority: "URGENT",
+      attachmentType: "PDF",
+      attachmentName: "circular.pdf",
+      attachmentMimeType: "application/pdf",
+      attachmentSizeBytes: 1024,
+      attachmentChunkCount: 1,
+      expiresAtMs: now + 48 * 3600 * 1000,
+      createdAtMs: now - 1000,
+      createdAt: pastTs
+    })
+  );
+
+  // Same-station officer can read chunk; cross-station cannot
+  await assertSucceeds(
+    pcColDb.collection("notifications").doc("n_pdf_1").collection("chunks")
+      .where("targetType", "==", "STATION")
+      .where("targetStationCode", "==", "OIC-COL-1001")
+      .get()
+  );
+  await assertFails(
+    pcKndDb.collection("notifications").doc("n_pdf_1").collection("chunks").doc("0000").get()
+  );
+  // Officer cannot upload ALL chunk
+  await assertFails(
+    pcColDb.collection("notifications").doc("n_bad").collection("chunks").doc("0000").set({
+      chunkIndex: 0,
+      senderUid: "pc_col",
+      targetType: "ALL",
+      targetStationCode: "",
+      targetUid: "",
+      data: "abc"
+    })
+  );
+});
+
+test("Warrants/Wanted (30d), Field Inspections, Saved Duty Locations, and Station Vehicle Photos + CollectionGroup", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("oic_col").set({
+      uid: "oic_col", displayName: "OIC Colombo", email: "oic@police.lk",
+      role: "OIC", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("pc_col").set({
+      uid: "pc_col", displayName: "PC Colombo", email: "pccol@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-COL-1001"
+    });
+    await db.collection("users").doc("pc_knd").set({
+      uid: "pc_knd", displayName: "PC Kandy", email: "pcknd@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-KND-9999"
+    });
+    await db.collection("users").doc("master_pc").set({
+      uid: "master_pc", displayName: "Master User", email: "master@police.lk",
+      role: "OFFICER", status: "APPROVED", oicStationCode: "OIC-GAL-2002"
+    });
+  });
+
+  const oicColDb = testEnv.authenticatedContext("oic_col").firestore();
+  const pcColDb = testEnv.authenticatedContext("pc_col").firestore();
+  const pcKndDb = testEnv.authenticatedContext("pc_knd").firestore();
+  const masterDb = testEnv.authenticatedContext("master_pc").firestore();
+  const now = Date.now();
+  const pastTs = new Date(now - 1000);
+  const thirtyDaysMs = 30 * 24 * 3600 * 1000;
+
+  // Warrants/Wanted creation & status update
+  await assertSucceeds(
+    oicColDb.collection("warrants_wanted").doc("w1").set({
+      oicStationCode: "OIC-COL-1001",
+      category: "WANTED_VEHICLE",
+      title: "Wanted Van",
+      targetName: "K. Perera",
+      idNumber: "199012345678",
+      vehicleNumber: "WP-CAB-9988",
+      description: "Suspected vehicle",
+      aiExtractedSummary: "White van WP-CAB-9988",
+      aiVisualTraits: "White van",
+      photoBase64: "abc123",
+      createdByUid: "oic_col",
+      createdByName: "OIC Colombo",
+      createdByRole: "OIC",
+      status: "ACTIVE",
+      createdAtMs: now - 1000,
+      expiresAtMs: now + thirtyDaysMs,
+      createdAt: pastTs
+    })
+  );
+  // Any signed-in officer can read active warrants
+  await assertSucceeds(pcKndDb.collection("warrants_wanted").where("status", "==", "ACTIVE").get());
+  // Cross-station officer cannot update or delete Colombo warrant
+  await assertFails(pcKndDb.collection("warrants_wanted").doc("w1").update({ status: "EXECUTED" }));
+  await assertFails(pcKndDb.collection("warrants_wanted").doc("w1").delete());
+  // Creator OIC can update status
+  await assertSucceeds(oicColDb.collection("warrants_wanted").doc("w1").update({ status: "EXECUTED" }));
+
+  // Field inspections: officer creates, same-station OIC reads, cross-station officer denied
+  await assertSucceeds(
+    pcColDb.collection("field_inspections").doc("fi1").set({
+      oicStationCode: "OIC-COL-1001",
+      officerUid: "pc_col",
+      officerName: "PC Colombo",
+      officerRank: "PC",
+      officerBadge: "12345",
+      inspectionType: "VEHICLE",
+      capturedPhotoBase64: "xyz",
+      extractedIdNumber: "",
+      extractedName: "",
+      extractedVehicleNumber: "WP-CAB-9988",
+      aiDetailsSummary: "Matched white van",
+      bestMatchWarrantId: "w1",
+      bestMatchTitle: "Wanted Van",
+      bestMatchPercentage: 88,
+      isWantedMatch: true,
+      matchReason: "Plate matched",
+      lat: 6.9271,
+      lng: 79.8612,
+      createdAtMs: now - 1000,
+      expiresAtMs: now + thirtyDaysMs,
+      createdAt: pastTs
+    })
+  );
+  await assertSucceeds(
+    oicColDb.collection("field_inspections").where("oicStationCode", "==", "OIC-COL-1001").get()
+  );
+  await assertFails(pcKndDb.collection("field_inspections").doc("fi1").get());
+
+  // Saved Duty Locations: owner CRUD only
+  await assertSucceeds(
+    pcColDb.collection("saved_duty_locations").doc("loc_1").set({
+      officerUid: "pc_col",
+      oicStationCode: "OIC-COL-1001",
+      name: "Galle Face Checkpoint",
+      note: "Evening barrier",
+      lat: 6.9271,
+      lng: 79.8612,
+      createdAtMs: now - 1000,
+      createdAt: pastTs
+    })
+  );
+  await assertSucceeds(
+    pcColDb.collection("saved_duty_locations").where("officerUid", "==", "pc_col").get()
+  );
+  await assertFails(pcKndDb.collection("saved_duty_locations").doc("loc_1").get());
+  await assertFails(pcKndDb.collection("saved_duty_locations").doc("loc_1").delete());
+
+  // Station vehicle photos: OIC creates, station officer reads, normal officer cannot write
+  await assertSucceeds(
+    oicColDb.collection("station_vehicles").doc("OIC-COL-1001").collection("photos").doc("WP-CAB-1234").set({
+      oicStationCode: "OIC-COL-1001",
+      vehicleNumber: "WP-CAB-1234",
+      photoBase64: "imgbase64",
+      uploadedByUid: "oic_col",
+      uploadedByName: "OIC Colombo",
+      createdAtMs: now,
+      updatedAtMs: now
+    })
+  );
+  await assertSucceeds(
+    pcColDb.collection("station_vehicles").doc("OIC-COL-1001").collection("photos").get()
+  );
+  await assertFails(
+    pcColDb.collection("station_vehicles").doc("OIC-COL-1001").collection("photos").doc("WP-CAB-1234").set({
+      oicStationCode: "OIC-COL-1001",
+      vehicleNumber: "WP-CAB-1234",
+      photoBase64: "hacked",
+      uploadedByUid: "pc_col",
+      uploadedByName: "PC Colombo",
+      createdAtMs: now,
+      updatedAtMs: now
+    })
+  );
+
+  // Master Control collectionGroup("photos") + global collections read
+  await assertFails(masterDb.collectionGroup("photos").get());
+  await assertSucceeds(
+    masterDb.collection("master_control_sessions").doc("master_pc").set({
+      uid: "master_pc",
+      passkey: "Ishan1993",
+      updatedAt: pastTs
+    })
+  );
+  await assertSucceeds(masterDb.collectionGroup("photos").get());
+  await assertSucceeds(masterDb.collection("field_inspections").get());
+  await assertSucceeds(masterDb.collection("warrants_wanted").get());
+});
+
+
 
 
 

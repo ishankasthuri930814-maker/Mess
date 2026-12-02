@@ -225,6 +225,9 @@ fun MasterAdminPanelDialog(
     val allAlerts by viewModel.masterAllAlerts.collectAsStateWithLifecycle()
     val allLocations by viewModel.masterAllLocations.collectAsStateWithLifecycle()
     val allVehicles by viewModel.masterAllStationVehicles.collectAsStateWithLifecycle()
+    val allWarrantsWanted by viewModel.masterAllWarrantsWanted.collectAsStateWithLifecycle()
+    val allFieldInspections by viewModel.masterAllFieldInspections.collectAsStateWithLifecycle()
+    val allVehiclePhotos by viewModel.masterAllStationVehiclePhotos.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -680,7 +683,8 @@ fun MasterAdminPanelDialog(
                         "සියලු දත්ත",
                         "පාලනය",
                         "බාගත කිරීම්",
-                        "පෞද්ගලික"
+                        "පෞද්ගලික",
+                        "ඡායාරූප"
                     )
                     tabTitles.forEachIndexed { idx, title ->
                         Tab(
@@ -764,9 +768,11 @@ fun MasterAdminPanelDialog(
                             1 -> MasterStationsVehiclesTab(
                                 users = allUsers,
                                 stationVehicles = allVehicles,
+                                stationVehiclePhotos = allVehiclePhotos,
                                 dutiesCountByStation = allDuties.groupBy { it.data.oicStationCode.uppercase() }.mapValues { it.value.size },
                                 selectedStationFilter = selectedStationFilter,
-                                onSaveStationVehicles = { code, list -> viewModel.masterSaveStationVehicles(code, list) }
+                                onSaveStationVehicles = { code, list -> viewModel.masterSaveStationVehicles(code, list) },
+                                onUploadVehiclePhoto = { st, veh, uri -> viewModel.masterUploadStationVehiclePhoto(st, veh, uri) }
                             )
 
                             2 -> MasterAllDataTab(
@@ -841,6 +847,16 @@ fun MasterAdminPanelDialog(
                                     }
                                 },
                                 onLockAndExit = { viewModel.lockMasterControl() }
+                            )
+
+                            6 -> MasterPhotosGalleryTab(
+                                users = allUsers,
+                                warrantsWanted = allWarrantsWanted,
+                                fieldInspections = allFieldInspections,
+                                stationVehiclePhotos = allVehiclePhotos,
+                                duties = allDuties.map { it.data },
+                                messRecords = allMess.map { it.data },
+                                selectedStationFilter = selectedStationFilter
                             )
                         }
                     }
